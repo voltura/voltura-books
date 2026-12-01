@@ -110,7 +110,7 @@ try {
         throw 'Prepare-only uses the version already checked into CMakeLists.txt and the other metadata files.'
     }
     Phase 'Build and test'
-    & "$PSScriptRoot/build.ps1" -Test core,drop,mail_setup,settings_cleanup,history,rtf_fit,docx_text,doc_conversion,doc_format,reader_loading,reader_bridge,reader_native_loading,instance_forwarding
+    & "$PSScriptRoot/build.ps1" -Test core,drop,mail_setup,settings_cleanup,settings_layout,history,rtf_fit,docx_text,doc_conversion,doc_format,reader_loading,reader_bridge,reader_native_loading,instance_forwarding
     foreach ($test in @('browser','queue','edit_layout','shell_selection')) { & "$PSScriptRoot/test-ui.ps1" -Test $test }
     & "$PSScriptRoot/test-ui.ps1" -Test reader -ReaderFormat all
     Invoke-Checked python @('tests/smtp_fixture.py')

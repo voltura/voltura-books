@@ -148,6 +148,56 @@ static LRESULT CALLBACK hook(int code,WPARAM wp,LPARAM lp) {
     return CallNextHookEx(nullptr,code,wp,lp);
 }
 static bool settingsLayoutPassed=true;
+struct LayoutMove {
+    bool moved=false;
+    bool copiedPixels=false;
+};
+static LRESULT CALLBACK observeLayoutMove(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    if(message==WM_WINDOWPOSCHANGING) {
+        const auto& position=*reinterpret_cast<const WINDOWPOS*>(lp);
+        if(!(position.flags&SWP_NOMOVE)) {
+            auto& move=*reinterpret_cast<LayoutMove*>(data);
+            move.moved=true;
+            move.copiedPixels |= !(position.flags&SWP_NOCOPYBITS);
+        }
+    }
+    return DefSubclassProc(window,message,wp,lp);
+}
+static int hiddenSettingsLayoutCheck() {
+    INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_STANDARD_CLASSES|ICC_LINK_CLASS}; InitCommonControlsEx(&controls);
+    books::Settings settings; settings.kindle=L"reader@kindle.com";
+    books::SettingsDialog state{settings};
+    const auto window=CreateDialogParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDD_SETTINGS),nullptr,books::settingsProc,reinterpret_cast<LPARAM>(&state));
+    if(!window) { std::cerr<<"Could not create hidden Settings dialog\n"; return 1; }
+    int failures=0;
+    auto check=[&](bool passed,const char* message) { if(!passed) { ++failures; std::cerr<<message<<'\n'; } };
+    const auto destination=GetDlgItem(window,IDC_DESTINATION_HEADING),kindle=GetDlgItem(window,IDC_KINDLE);
+    const auto heading=GetDlgItem(window,IDC_HEADING),scrollbar=GetDlgItem(window,IDC_SETTINGS_SCROLL);
+    auto bounds=[&](HWND control) {
+        RECT rect{}; GetWindowRect(control,&rect); MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&rect),2); return rect;
+    };
+    const auto providerDestination=bounds(destination),providerKindle=bounds(kindle),originalHeading=bounds(heading);
+    LayoutMove headingMove,editMove;
+    check(SetWindowSubclass(destination,observeLayoutMove,1,reinterpret_cast<DWORD_PTR>(&headingMove))!=FALSE,"Could not observe the destination heading");
+    check(SetWindowSubclass(kindle,observeLayoutMove,1,reinterpret_cast<DWORD_PTR>(&editMove))!=FALSE,"Could not observe the destination edit");
+    SendMessageW(window,WM_COMMAND,MAKEWPARAM(IDC_METHOD_DIRECT,BN_CLICKED),0);
+    check(headingMove.moved && editMove.moved && !headingMove.copiedPixels && !editMove.copiedPixels,"Moving the Kindle destination must discard the previous pixels");
+    check(bounds(destination).bottom<bounds(kindle).top,"The Kindle heading and field must stay separated");
+    check(books::text(window,IDC_KINDLE)==settings.kindle,"Switching delivery methods changed the Kindle address");
+
+    // Give the hidden dialog a scroll range independent of the current monitor height.
+    SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS}; scroll.nMax=100; scroll.nPage=51;
+    SetScrollInfo(scrollbar,SB_CTL,&scroll,FALSE);
+    SendMessageW(window,books::ContentScroll,40,0);
+    check(bounds(heading).top==originalHeading.top-40,"Settings did not scroll before the next layout");
+    SendMessageW(window,WM_COMMAND,MAKEWPARAM(IDC_METHOD_PROVIDER,BN_CLICKED),0);
+    const auto restoredHeading=bounds(heading),restoredDestination=bounds(destination),restoredKindle=bounds(kindle);
+    check(GetScrollPos(scrollbar,SB_CTL)==0 && EqualRect(&originalHeading,&restoredHeading),"Changing delivery methods did not reset the Settings scroll offset");
+    check(EqualRect(&providerDestination,&restoredDestination) && EqualRect(&providerKindle,&restoredKindle),"Switching back did not restore the destination layout");
+    check(!IsWindowVisible(window),"The Settings test must remain hidden");
+    DestroyWindow(window);
+    return failures ? 1 : 0;
+}
 static INT_PTR CALLBACK settingsCheck(HWND window,UINT message,WPARAM wp,LPARAM lp) {
     if(message==WM_APP+91) {
         ShowWindow(window,SW_SHOWNOACTIVATE);
@@ -219,6 +269,7 @@ static INT_PTR CALLBACK previewCheck(HWND window,UINT message,WPARAM wp,LPARAM l
 }
 int main(int argc,char** argv) {
     if(argc==2&&std::string(argv[1])=="--instance-only")return instanceChecks();
+    if(argc==2&&std::string(argv[1])=="--settings-layout-only")return hiddenSettingsLayoutCheck();
     if(!interactiveTestsEnabled())return 77;
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_STANDARD_CLASSES|ICC_PROGRESS_CLASS}; InitCommonControlsEx(&controls);

@@ -231,9 +231,10 @@ static void advancedLayout(HWND window, bool expanded) {
     for(auto id : {IDC_PASSWORD_LABEL, IDC_PASSWORD, IDC_PASSWORD_SHOW, IDC_PASSWORD_COPY, IDC_ADVANCED})
         ShowWindow(GetDlgItem(window,id),direct ? SW_HIDE : SW_SHOW);
     if(direct) ShowWindow(GetDlgItem(window,IDC_PASSWORD_HELP),SW_HIDE);
+    constexpr UINT layoutFlags=SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS|SWP_NOREDRAW;
     auto place=[&](int id,LONG x,LONG y,LONG width,LONG height) {
         RECT r{x,y,width,height}; MapDialogRect(window,&r);
-        SetWindowPos(GetDlgItem(window,id),nullptr,r.left,r.top,r.right,r.bottom,SWP_NOZORDER);
+        SetWindowPos(GetDlgItem(window,id),nullptr,r.left,r.top,r.right,r.bottom,layoutFlags);
     };
     auto textHeight=[&](int id,LONG width) {
         RECT bounds{0,0,width,1000}; MapDialogRect(window,&bounds); const LONG scale=bounds.bottom; bounds.bottom=0;
@@ -248,19 +249,22 @@ static void advancedLayout(HWND window, bool expanded) {
     auto state=reinterpret_cast<SettingsDialog*>(GetWindowLongPtrW(window,DWLP_USER));
     if(state && state->layoutKey==layoutKey) return;
     if(state) state->layoutKey=layoutKey;
-    auto previousScroll=GetScrollPos(GetDlgItem(window,IDC_SETTINGS_SCROLL),SB_CTL);
-    if(previousScroll) ScrollWindowEx(window,0,previousScroll,nullptr,nullptr,nullptr,nullptr,SW_SCROLLCHILDREN|SW_INVALIDATE);
-    SetScrollPos(GetDlgItem(window,IDC_SETTINGS_SCROLL),SB_CTL,0,FALSE);
+    const int previousScroll=GetScrollPos(GetDlgItem(window,IDC_SETTINGS_SCROLL),SB_CTL);
     auto singleLineHeight=[&](int id) {
         auto control=GetDlgItem(window,id);auto dc=GetDC(control);auto old=SelectObject(dc,reinterpret_cast<HFONT>(SendMessageW(control,WM_GETFONT,0,0)));
         RECT measured{0,0,10000,0};auto value=text(window,id);DrawTextW(dc,value.c_str(),-1,&measured,DT_CALCRECT|DT_SINGLELINE|DT_NOPREFIX);
         SelectObject(dc,old);ReleaseDC(control,dc);return measured.bottom;
     };
-    RECT heading{},subtitle{};GetWindowRect(GetDlgItem(window,IDC_HEADING),&heading);GetWindowRect(GetDlgItem(window,IDC_SETUP_SUBTITLE),&subtitle);
+    auto headingControl=GetDlgItem(window,IDC_HEADING);
+    RECT heading{},subtitle{};GetWindowRect(headingControl,&heading);GetWindowRect(GetDlgItem(window,IDC_SETUP_SUBTITLE),&subtitle);
     MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&heading),2);MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&subtitle),2);
+    if(previousScroll) {
+        OffsetRect(&heading,0,previousScroll);
+        SetWindowPos(headingControl,nullptr,heading.left,heading.top,0,0,layoutFlags|SWP_NOSIZE);
+    }
     const int headingHeight=singleLineHeight(IDC_HEADING),subtitleHeight=singleLineHeight(IDC_SETUP_SUBTITLE);
     const int subtitleTop=heading.top+headingHeight-subtitleHeight-MulDiv(5, GetDpiForWindow(window), 96);
-    SetWindowPos(GetDlgItem(window,IDC_SETUP_SUBTITLE),nullptr,subtitle.left,subtitleTop,subtitle.right-subtitle.left,subtitle.bottom-subtitle.top,SWP_NOZORDER);
+    SetWindowPos(GetDlgItem(window,IDC_SETUP_SUBTITLE),nullptr,subtitle.left,subtitleTop,0,0,layoutFlags|SWP_NOSIZE);
     const int panelPadding=MulDiv(12,GetDpiForWindow(window),96);
     RECT panelSpacing{0,0,0,22},dialogScale{0,0,0,1000};MapDialogRect(window,&panelSpacing);MapDialogRect(window,&dialogScale);
     const int interPanelGap=(std::max)(0L,panelSpacing.bottom-2*panelPadding);
@@ -304,17 +308,15 @@ static void advancedLayout(HWND window, bool expanded) {
     MONITORINFO monitor{sizeof(monitor)}; GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor);
     const int height=(std::min)(units.bottom+frameHeight,monitor.rcWork.bottom-monitor.rcWork.top-MulDiv(16,GetDpiForWindow(window),96));
     const int top=(std::max)(monitor.rcWork.top,(std::min)(outer.top,monitor.rcWork.bottom-height));
-    SetWindowPos(window,nullptr,outer.left,top,outer.right-outer.left,height,SWP_NOZORDER);
+    SetWindowPos(window,nullptr,outer.left,top,outer.right-outer.left,height,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);
     SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS}; scroll.nMax=units.bottom-1; scroll.nPage=height-frameHeight; scroll.nPos=0;
     SetScrollInfo(GetDlgItem(window,IDC_SETTINGS_SCROLL),SB_CTL,&scroll,FALSE);
-    InvalidateRect(GetDlgItem(window,IDC_SETTINGS_SCROLL),nullptr,FALSE);
     RECT bar{430,0,438,0}; MapDialogRect(window,&bar);
-    SetWindowPos(GetDlgItem(window,IDC_SETTINGS_SCROLL),nullptr,bar.left,0,bar.right-bar.left,height-frameHeight,SWP_NOZORDER);
+    SetWindowPos(GetDlgItem(window,IDC_SETTINGS_SCROLL),nullptr,bar.left,0,bar.right-bar.left,height-frameHeight,layoutFlags);
     ShowWindow(GetDlgItem(window,IDC_SETTINGS_SCROLL),static_cast<int>(scroll.nPage)<units.bottom ? SW_SHOW : SW_HIDE);
-    // The dialog background paints the settings panels. Hiding/showing the
-    // provider controls can invalidate child windows without repainting the
-    // exposed panel area until some later event (for example a screen capture).
-    RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+    // Redraw the moved controls and their exposed background from the final layout.
+    // The themed edit borders use nonclient painting and need RDW_FRAME.
+    RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_FRAME|RDW_ALLCHILDREN|RDW_UPDATENOW);
 }
 static void paintSettingsPanels(HWND window) {
     PAINTSTRUCT paint{}; auto target=BeginPaint(window,&paint); RECT client{}; GetClientRect(window,&client);

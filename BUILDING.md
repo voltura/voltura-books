@@ -33,7 +33,7 @@ python tests/cover_fixture.py
 
 Run only checks relevant to the change. `-Test` accepts named non-UI checks, not
 an implicit full suite. Available names are `core`, `drop`, `mail_setup`,
-`settings_cleanup`, `history`, `rtf_fit`, `docx_text`, `doc_conversion`,
+`settings_cleanup`, `settings_layout`, `history`, `rtf_fit`, `docx_text`, `doc_conversion`,
 `doc_format`, `reader_loading`, `reader_bridge`, `reader_native_loading`, and `instance_forwarding`; pass only relevant names
 (for example, `-Test core,drop`). `-SkipTests` remains accepted for compatibility.
 To test an already-built DOCX extractor without packaging, run

@@ -1,6 +1,6 @@
 param(
     [switch]$SkipTests,
-    [ValidateSet('core','drop','mail_setup','settings_cleanup','history','rtf_fit','docx_text','doc_conversion','doc_format','reader_loading','reader_bridge','reader_native_loading','instance_forwarding')][string[]]$Test
+    [ValidateSet('core','drop','mail_setup','settings_cleanup','settings_layout','history','rtf_fit','docx_text','doc_conversion','doc_format','reader_loading','reader_bridge','reader_native_loading','instance_forwarding')][string[]]$Test
 )
 $ErrorActionPreference = 'Stop'
 if ($SkipTests -and $Test) { throw 'Use either -SkipTests or -Test, not both.' }
