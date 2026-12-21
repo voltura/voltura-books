@@ -158,8 +158,8 @@ BEGIN
     PUSHBUTTON "Cancel", IDCANCEL, 354, 304, 72, 18
 END
 1 VERSIONINFO
-FILEVERSION 0,1,7,0
-PRODUCTVERSION 0,1,7,0
+FILEVERSION 0,1,8,0
+PRODUCTVERSION 0,1,8,0
 FILETYPE VFT_APP
 BEGIN
  BLOCK "StringFileInfo"
@@ -169,9 +169,9 @@ BEGIN
    VALUE "CompanyName", "Voltura AB"
    VALUE "LegalCopyright", "© 2026 Voltura AB"
    VALUE "FileDescription", "Voltura Books"
-   VALUE "FileVersion", "0.1.7"
+   VALUE "FileVersion", "0.1.8"
    VALUE "ProductName", "Voltura Books"
-   VALUE "ProductVersion", "0.1.7"
+   VALUE "ProductVersion", "0.1.8"
   END
  END
  BLOCK "VarFileInfo"
