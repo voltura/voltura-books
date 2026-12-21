@@ -345,16 +345,23 @@ int wmain(int argc,wchar_t** argv) {
             return waitFor([&]{return !reader->loading;},30000)&&reader->active&&reader->web;
         };
         bool opened=open();CHECK(opened);if(!opened)continue;
+        const auto location=reader->epub?L"rendition.currentLocation().start.cfi":L"htmlFrame.contentDocument.scrollingElement.scrollTop";
+        const auto first=script(reader->web.Get(),location);
         reader->navigate(1);
         CHECK(waitFor([&]{return !reader->loading&&!reader->position.location().empty();}));
         if(!reader->web)continue;
-        const auto location=reader->epub?L"rendition.currentLocation().start.cfi":L"htmlFrame.contentDocument.scrollingElement.scrollTop";
         const auto before=script(reader->web.Get(),location);
+        CHECK(first!=before);
         CHECK(!reader->atStart);
         reader->select(root/L"single.pdf");
         opened=open();CHECK(opened);if(!opened)continue;
         CHECK(!reader->atStart);
-        if(reader->epub)CHECK(script(reader->web.Get(),location)==before);
+        if(reader->epub){
+            CHECK(script(reader->web.Get(),location)==before);
+            reader->navigate(-1);
+            CHECK(waitFor([&]{return !reader->loading;}));
+            CHECK(reader->active&&reader->atStart&&reader->web&&script(reader->web.Get(),location)==first);
+        }
         else CHECK(script(reader->web.Get(),(std::wstring(L"Math.abs(")+location+L"-"+before+L")<2").c_str())==L"true");
     }
     reader->select(root/L"book.epub");DestroyWindow(window);reader.reset();

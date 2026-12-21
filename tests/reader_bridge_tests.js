@@ -117,6 +117,15 @@ async function run(){
   assert.equal(vm.runInContext('root.scrollTop',context),500,'missing anchor retains scroll progress');
   vm.runInContext('root.scrollTop=1400.25;saveHtmlLocation(testDoc,root)',context);
   assert.equal(JSON.parse(decodeURIComponent(messages.at(-1).slice(9))).progress,1,'fractional scroll at the end stays valid');
+  messages.length=0;
+  vm.runInContext(`
+    rendition.manager={container:{scrollLeft:296.89,scrollTop:0}};
+    const first={atStart:true,start:{index:0,cfi,displayed:{page:1}}};
+    report(first);
+    rendition.manager.container.scrollLeft=0;
+    report(first);
+  `,context);
+  assert.deepEqual(messages,['state:00','state:10'],'fractional page two still allows a backward turn');
   console.log('PASS: EPUB and HTML/DOCX completion, image decode, operation queue and errors');
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

@@ -154,7 +154,11 @@ function report(location) {
     anchorCfi=locationCfi;updateAnchor=false;
     if(epubReady&&anchorCfi)send('position:'+encodeURIComponent(anchorCfi));
   }
-  const atStart=location.atStart||(location.start.index===firstReadingIndex&&location.start.displayed.page===1);
+  // At fractional DPI, EPUB.js can floor a nearly full column of scroll
+  // to page one. Previous must still turn a page instead of closing the book.
+  const container=rendition?.manager?.container;
+  const atOrigin=!container||(Math.abs(container.scrollLeft)<=1&&Math.abs(container.scrollTop)<=1);
+  const atStart=atOrigin&&(location.atStart||(location.start.index===firstReadingIndex&&location.start.displayed.page===1));
   send('state:'+(atStart?'1':'0')+(location.atEnd?'1':'0'));
 }
 function repeatsCover(contents, coverUrl) {
