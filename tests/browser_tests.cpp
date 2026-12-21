@@ -98,6 +98,20 @@ static LRESULT CALLBACK ownershipHook(int code,WPARAM wp,LPARAM lp) {
     }
     return CallNextHookEx(nullptr,code,wp,lp);
 }
+static void removeRefreshFixture(const books::fs::path& path) {
+    // The thumbnail worker can still have this PDF open just after Refresh.
+    const auto deadline=GetTickCount64()+2000;
+    std::error_code error;
+    while(!books::fs::remove(path,error)) {
+        if((error.value()!=ERROR_SHARING_VIOLATION && error.value()!=ERROR_ACCESS_DENIED) ||
+           GetTickCount64()>=deadline) {
+            std::cerr<<"Could not remove refresh fixture, error "<<error.value()<<"\n";
+            fail(__LINE__);
+            return;
+        }
+        Sleep(10);
+    }
+}
 static void testRefresh(HWND window,books::Browser& state) {
     auto folder=state.folder;
     const auto added=folder/L"Added.pdf";
@@ -129,12 +143,12 @@ static void testRefresh(HWND window,books::Browser& state) {
     SendDlgItemMessageW(window,IDC_FILE_LIST,LB_SETCARETINDEX,0,FALSE);
     SendDlgItemMessageW(window,IDC_REFRESH,BM_CLICK,0,0);
     if(SendDlgItemMessageW(window,IDC_FILE_LIST,LB_GETSELCOUNT,0,0)!=2)fail(__LINE__);
-    books::fs::remove(selected);
+    removeRefreshFixture(selected);
     // Exercise the real message hook with focus in the search field.
     SetFocus(GetDlgItem(window,IDC_SEARCH));PostMessageW(GetDlgItem(window,IDC_SEARCH),WM_KEYDOWN,VK_F5,0);
     MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(!IsDialogMessageW(window,&message)){TranslateMessage(&message);DispatchMessageW(&message);}}
     if(state.files.size()!=1 || !state.current.empty() || IsWindowEnabled(GetDlgItem(window,IDC_OPEN_FILE)))fail(__LINE__);
-    state.fullscreen=true;books::fs::remove(added);
+    state.fullscreen=true;removeRefreshFixture(added);
     SendMessageW(window,books::DialogShortcut,VK_F5,0);
     if(state.files.size()!=1)fail(__LINE__);
     state.fullscreen=false;SendMessageW(window,books::DialogShortcut,VK_F5,0);
