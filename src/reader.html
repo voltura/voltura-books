@@ -22,6 +22,42 @@ function themeScrollbars(doc) {
     @media(forced-colors:active){*{scrollbar-color:ButtonText Canvas!important}}`;
 }
 
+let savedLocation='',htmlReady=false;
+function saveHtmlLocation(doc,root){
+  // scrollTop is fractional at some DPI scales, but the heights are rounded.
+  const progress=Math.max(0,Math.min(1,root.scrollTop/Math.max(1,root.scrollHeight-root.clientHeight)));
+  const mark={progress};
+  try{
+    // Rebuild a collapsed range in the same document after it reflows.
+    const path=[];
+    let node=htmlAnchor.startContainer;
+    while(node!==doc.body&&path.length<128){
+      const parent=node.parentNode;
+      path.push(Array.prototype.indexOf.call(parent.childNodes,node));
+      node=parent;
+    }
+    if(node===doc.body)Object.assign(mark,{path:path.reverse(),offset:htmlAnchor.startOffset,top:htmlOffset});
+  }catch{}
+  send('position:'+encodeURIComponent(JSON.stringify(mark)));
+}
+function resumeHtml(doc){
+  if(!savedLocation)return;
+  const root=doc.scrollingElement;
+  try{
+    const mark=JSON.parse(decodeURIComponent(savedLocation));
+    if(!Number.isFinite(mark.progress)||mark.progress<0||mark.progress>1)return;
+    root.scrollTop=mark.progress*Math.max(0,root.scrollHeight-root.clientHeight);
+    if(!Array.isArray(mark.path)||mark.path.length>128||!Number.isInteger(mark.offset)||!Number.isFinite(mark.top))return;
+    let node=doc.body;
+    for(const index of mark.path){
+      if(!Number.isInteger(index)||index<0||index>=node.childNodes.length)return;
+      node=node.childNodes[index];
+    }
+    const range=doc.createRange();
+    range.setStart(node,mark.offset);range.collapse(true);
+    if(range.getClientRects().length)root.scrollTop+=range.getBoundingClientRect().top-mark.top;
+  }catch{} // A missing anchor leaves the proportional fallback in place.
+}
 function htmlState() {
   const win=htmlFrame.contentWindow,doc=win.document,root=doc.scrollingElement;
   send('state:'+(root.scrollTop<=1?'1':'0')+(root.scrollTop+win.innerHeight>=root.scrollHeight-1?'1':'0'));
@@ -30,6 +66,7 @@ function htmlState() {
   // Retain a text position, not a percentage of a changing document height.
   try {htmlAnchor=doc.caretRangeFromPoint(24,24);htmlOffset=htmlAnchor?.getBoundingClientRect().top||0;}catch{}
   htmlWidth=win.innerWidth;htmlHeight=win.innerHeight;htmlScrollTop=root.scrollTop;
+  if(htmlReady)saveHtmlLocation(doc,root);
 }
 function restoreHtml() {
   if(htmlAnchor){try{htmlFrame.contentWindow.scrollBy(0,htmlAnchor.getBoundingClientRect().top-htmlOffset);}catch{}}
@@ -55,7 +92,11 @@ function openHtml(rendered) {
       win.addEventListener('scroll',htmlState,{passive:true});
       doc.addEventListener('load',restoreHtml,true);
       new ResizeObserver(()=>requestAnimationFrame(restoreHtml)).observe(doc.body);
-      await contentReady([doc]);document.getElementById('book').style.opacity='1';htmlState();await painted();send('ready');
+      await contentReady([doc]);
+      resumeHtml(doc);
+      htmlAnchor=null;htmlState();
+      document.getElementById('book').style.opacity='1';
+      await painted();send('ready');htmlReady=true;
     }catch{fail();}
   };
   if(rendered)htmlFrame.srcdoc=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; frame-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'"><body></body>`;
@@ -109,7 +150,10 @@ async function contentReady(documents){
 }
 function report(location) {
   locationCfi=location.start.cfi;
-  if(updateAnchor || !anchorCfi) {anchorCfi=locationCfi;updateAnchor=false;}
+  if(updateAnchor || !anchorCfi) {
+    anchorCfi=locationCfi;updateAnchor=false;
+    if(epubReady&&anchorCfi)send('position:'+encodeURIComponent(anchorCfi));
+  }
   const atStart=location.atStart||(location.start.index===firstReadingIndex&&location.start.displayed.page===1);
   send('state:'+(atStart?'1':'0')+(location.atEnd?'1':'0'));
 }
@@ -140,6 +184,16 @@ function repeatsCover(contents, coverUrl) {
     }
     return true;
   } catch {return false;}
+}
+async function resumeEpub(){
+  if(!savedLocation)return;
+  try{
+    const cfi=decodeURIComponent(savedLocation);
+    if(!/^epubcfi\(\x2f\d+\x2f\d+[^()\r\n]*\)$/.test(cfi)||!book.spine.get(cfi))return;
+    await rendition.display(cfi);
+    // Keep the original text anchor through subsequent view-size changes.
+    anchorCfi=cfi;updateAnchor=false;
+  }catch{} // The normal opening chapter has already been displayed.
 }
 async function openBook(url,coverUrl) {
   try {
@@ -180,6 +234,7 @@ async function openBook(url,coverUrl) {
       firstReadingIndex=next.index;updateAnchor=true;anchorCfi=undefined;
       await rendition.display(next.href);
     }
+    await resumeEpub();
     // Keep the provisional cover invisible, then let the chosen section paint
     // before asking the native host to uncover the WebView.
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -249,7 +304,8 @@ function operation(id,command){
 }
 chrome.webview.addEventListener('message',async event=>{
   const message=event.data;
-  if(message.startsWith('theme:')){readerTheme=message.slice(6);themeScrollbars(document);if(htmlFrame?.contentDocument)themeScrollbars(htmlFrame.contentDocument);if(rendition)rendition.getContents().forEach(content=>themeScrollbars(content.document));}
+  if(message.startsWith('resume:'))savedLocation=message.slice(7);
+  else if(message.startsWith('theme:')){readerTheme=message.slice(6);themeScrollbars(document);if(htmlFrame?.contentDocument)themeScrollbars(htmlFrame.contentDocument);if(rendition)rendition.getContents().forEach(content=>themeScrollbars(content.document));}
   else if(message==='open-html')openHtml();
   else if(message==='open-docx')await openDocx();
   else if(message.startsWith('open:')) await openBook(...message.slice(5).split('\n'));

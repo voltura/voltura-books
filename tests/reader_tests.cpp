@@ -334,6 +334,29 @@ int wmain(int argc,wchar_t** argv) {
     }
     }
     for(auto name:{L"read.rtf",L"read.html",L"read.docx",L"large.txt"}){if(docxOnly&&std::wstring(name)!=L"read.docx")continue;reader->select(root/name);reader->navigate(1);reader->select(root/L"binary.txt");reader->navigate(1);CHECK(waitFor([&]{return !reader->loading;}));CHECK(reader->failed&&!reader->active);}
+    // Exercise the real WebView2 -> native store -> fresh WebView2 round trip.
+    // These records belong only to the fixture's temporary profile.
+    reader->position.configure(root);
+    for(auto name:{L"book.epub",L"read.html",L"read.docx"}){
+        if(docxOnly&&std::wstring_view(name)!=L"read.docx")continue;
+        auto open=[&]{
+            reader->select(root/name);
+            reader->navigate(1);
+            return waitFor([&]{return !reader->loading;},30000)&&reader->active&&reader->web;
+        };
+        bool opened=open();CHECK(opened);if(!opened)continue;
+        reader->navigate(1);
+        CHECK(waitFor([&]{return !reader->loading&&!reader->position.location().empty();}));
+        if(!reader->web)continue;
+        const auto location=reader->epub?L"rendition.currentLocation().start.cfi":L"htmlFrame.contentDocument.scrollingElement.scrollTop";
+        const auto before=script(reader->web.Get(),location);
+        CHECK(!reader->atStart);
+        reader->select(root/L"single.pdf");
+        opened=open();CHECK(opened);if(!opened)continue;
+        CHECK(!reader->atStart);
+        if(reader->epub)CHECK(script(reader->web.Get(),location)==before);
+        else CHECK(script(reader->web.Get(),(std::wstring(L"Math.abs(")+location+L"-"+before+L")<2").c_str())==L"true");
+    }
     reader->select(root/L"book.epub");DestroyWindow(window);reader.reset();
     CoUninitialize();std::cout<<(failures?"FAIL":"PASS")<<": reader integration ("<<failures<<" failures)\n";return failures?1:0;
 }

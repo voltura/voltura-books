@@ -1029,7 +1029,7 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
             menuTool.lpszText=const_cast<LPWSTR>(L"Menu");
             SendMessageW(state->tooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&menuTool));
             styleRefreshTooltip(window,*state);
-            state->reader=std::make_unique<Reader>(window,GetDlgItem(window,IDC_COVER),[window,state]{toggleFullscreen(window,*state);});
+            state->reader=std::make_unique<Reader>(window,GetDlgItem(window,IDC_COVER),[window,state]{toggleFullscreen(window,*state);},state->layoutFile.parent_path());
             if(state->previewOnly) SetWindowTextW(window,L"Voltura Books - Browse books (no emails sent)");
             auto appIcon=LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDI_BOOK));
             SendMessageW(window,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(appIcon));

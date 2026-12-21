@@ -21,7 +21,7 @@ target_link_libraries(VolturaBooksReader PRIVATE ole32 uuid gdi32 user32 windows
 install(TARGETS VolturaBooksReader RUNTIME DESTINATION .)
 add_dependencies(books_reader VolturaBooksReader)
 target_include_directories(books_reader PUBLIC src PRIVATE ${webview_SOURCE_DIR}/build/native/include)
-target_link_libraries(books_reader PUBLIC books_cover books_theme PRIVATE ${webview_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib version)
+target_link_libraries(books_reader PUBLIC books_cover books_theme bcrypt PRIVATE ${webview_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib version)
 target_compile_options(books_reader PRIVATE /W4 /utf-8 /permissive-)
 # Resource objects must be linked into each executable, not hidden in a static library.
 target_sources(books_reader INTERFACE ${CMAKE_CURRENT_BINARY_DIR}/generated/reader_assets.rc)

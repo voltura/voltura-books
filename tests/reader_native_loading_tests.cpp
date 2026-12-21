@@ -2,7 +2,7 @@
 #include <iostream>
 namespace books {struct ReaderTestAccess{static auto get(Reader& reader){return reader.impl;}};}
 int wmain(int argc,wchar_t** argv){
-    if(argc!=2)return 2;CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    if(argc!=2&&argc!=3)return 2;CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_STANDARD_CLASSES};InitCommonControlsEx(&controls);
     auto foreground=GetForegroundWindow();
     // Deliberately hidden parent: these tests never show or activate a window.
@@ -11,6 +11,71 @@ int wmain(int argc,wchar_t** argv){
     int failures=0;
     auto check=[&](bool value,const char* label){if(!value){++failures;std::cerr<<"FAIL: "<<label<<"\n";}};
     auto pump=[&](const std::function<bool()>& done){auto start=GetTickCount64();while(!done()&&GetTickCount64()-start<15000){MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}MsgWaitForMultipleObjects(0,nullptr,FALSE,10,QS_ALLINPUT);}return done();};
+    if(argc==3){
+        // Detect activation by this test, even when other apps change focus.
+        bool presented=false;
+        auto observe=+[](HWND target,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data)->LRESULT{
+            if((msg==WM_ACTIVATE&&LOWORD(wp)!=WA_INACTIVE)||(msg==WM_SHOWWINDOW&&wp)||
+               (msg==WM_WINDOWPOSCHANGING&&(reinterpret_cast<WINDOWPOS*>(lp)->flags&SWP_SHOWWINDOW)))
+                *reinterpret_cast<bool*>(data)=true;
+            return DefSubclassProc(target,msg,wp,lp);
+        };
+        check(SetWindowSubclass(parent,observe,1,reinterpret_cast<DWORD_PTR>(&presented))!=FALSE,"observe hidden owner");
+        const bool restoring=std::wstring_view(argv[2])==L"--resume";
+        const std::filesystem::path folder=argv[1];
+        {
+            books::Reader reader(parent,cover,[]{},folder);
+            auto state=books::ReaderTestAccess::get(reader);
+            state->fallbackChoice=[]{return 0;};
+            check(SetWindowSubclass(state->status.handle(),observe,1,reinterpret_cast<DWORD_PTR>(&presented))!=FALSE,"observe hidden popup");
+            auto ready=[&]{return pump([&]{return !state->loading;})&&state->active;};
+            reader.select(folder/L"read.txt");reader.navigate(1);
+            check(ready(),"open saved text");
+            if(!restoring){
+                state->textIndex=1;state->request(0);
+                check(ready(),"second text chunk");
+                SendMessageW(state->textView,EM_LINESCROLL,0,17);
+                state->textState();
+            }
+            check(state->textIndex==1&&SendMessageW(state->textView,EM_GETFIRSTVISIBLELINE,0,0)==17,"text chunk and scroll position");
+            reader.select(folder/L"read.rtf");reader.navigate(1);
+            check(ready(),"open saved RTF");
+            if(!restoring){reader.navigate(1);check(ready(),"next RTF page");}
+            check(state->rtfAnchor>0,"RTF restored past first page");
+            reader.select(folder/L"read.txt"); // Preview alone must not replace its position.
+            reader.select(folder/L"read.pdf");reader.previewReady(3,true);
+            if(restoring)reader.fullscreen(true);
+            else {reader.navigate(1);check(ready(),"second PDF page");reader.navigate(1);}
+            check(ready()&&state->page==2,"PDF restored on fullscreen open");
+            if(restoring){
+                reader.fullscreen(false);
+                reader.select(folder/L"other"/L"read.pdf");reader.previewReady(3,true);
+                reader.navigate(1);check(ready()&&state->page==1,"same name in different directory");
+                reader.select(folder/L"read.pdf");reader.previewReady(3,true);
+                reader.navigate(1);check(ready()&&state->page==2,"inline resume on switching back");
+                reader.navigate(-1);check(ready(),"previous page");
+                reader.navigate(-1);
+                reader.select(folder/L"read.txt");reader.navigate(1);
+                check(ready()&&state->textIndex==1,"preview left saved text intact");
+                reader.select(folder/L"read.pdf");reader.previewReady(3,true);reader.fullscreen(true);
+                check(!state->loading&&!state->active,"return to page one clears previous PDF location");
+                books::ReadingPosition mark;mark.configure(folder);
+                auto previousDirectory=std::filesystem::current_path();
+                std::filesystem::current_path(folder);
+                mark.open(L"read.txt");
+                check(!mark.location().empty(),"relative and absolute paths share a position");
+                mark.reset();
+                std::filesystem::current_path(previousDirectory);
+                std::ofstream(folder/L"read.txt",std::ios::app)<<"changed";
+                mark.open(folder/L"read.txt");
+                check(mark.location().empty(),"changed file ignores stale location");
+            }
+            check(!IsWindowVisible(parent)&&!IsWindowVisible(state->status.handle())&&!presented,"resume stays hidden");
+            RemoveWindowSubclass(state->status.handle(),observe,1);
+        }
+        RemoveWindowSubclass(parent,observe,1);
+        DestroyWindow(parent);CoUninitialize();return failures?1:0;
+    }
     {
         books::Reader reader(parent,cover,[]{});auto state=books::ReaderTestAccess::get(reader);state->fallbackChoice=[]{return 0;};
         auto status=state->status.handle();

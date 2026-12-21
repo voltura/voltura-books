@@ -5,7 +5,7 @@ const html=fs.readFileSync(process.argv[2],'utf8');
 const source=html.slice(html.indexOf("'use strict';"),html.lastIndexOf('</script>'));
 const messages=[],frames=[];
 const context=vm.createContext({
-  chrome:{webview:{postMessage:value=>messages.push(value),addEventListener(){}}},
+  chrome:{webview:{postMessage:value=>messages.push(value),addEventListener(event,handler){this[event]=handler;}}},
   document:{addEventListener(){}},window:{addEventListener(event,handler){this[event]=handler;}},
   requestAnimationFrame:callback=>frames.push(callback),innerWidth:800,innerHeight:600,
 });
@@ -81,6 +81,42 @@ async function run(){
   assert.equal(vm.runInContext('htmlAnchor===savedAnchor',context),true,'restoration scroll does not replace the anchor');
   vm.runInContext('root.scrollTop+=100;htmlState()',context);
   assert.equal(vm.runInContext('htmlAnchor===displacedAnchor',context),true,'ordinary scrolling updates the reading anchor');
+  messages.length=0;
+  vm.runInContext(`
+    const cfi='epubcfi(/6/4[chapter]!/4/2/6:12)';
+    report({start:{cfi,index:1,displayed:{page:4}},atStart:false,atEnd:false});
+  `,context);
+  const mark=messages.find(message=>message.startsWith('position:'));
+  assert(mark,'EPUB relocation reports its text anchor');
+  context.mark=mark;
+  await vm.runInContext(`
+    book={spine:{get:target=>target===cfi}};
+    let restoredCfi;
+    rendition.display=async target=>{restoredCfi=target;};
+    chrome.webview.message({data:'resume:'+mark.slice(9)});
+    resumeEpub()
+  `,context);
+  assert(vm.runInContext('restoredCfi===cfi&&anchorCfi===cfi',context),'restore saved CFI');
+  await vm.runInContext("savedLocation='%invalid';restoredCfi=null;resumeEpub()",context);
+  assert.equal(vm.runInContext('restoredCfi',context),null,'bad CFI stays at normal opening');
+  messages.length=0;
+  vm.runInContext(`
+    const body={childNodes:[]},leaf={parentNode:body};body.childNodes.push(leaf);
+    const testDoc={body,scrollingElement:root,createRange:()=>({
+      setStart(node,offset){if(node!==leaf||offset!==7)throw Error('wrong anchor');},
+      collapse(){},getClientRects:()=>[{}],getBoundingClientRect:()=>({top:900-root.scrollTop})
+    })};
+    root.clientHeight=600;root.scrollTop=500;
+    htmlAnchor={startContainer:leaf,startOffset:7};htmlOffset=24;
+    saveHtmlLocation(testDoc,root);
+  `,context);
+  context.encoded=messages[0].slice(9);
+  vm.runInContext("savedLocation=encoded;root.scrollTop=0;resumeHtml(testDoc)",context);
+  assert.equal(vm.runInContext('root.scrollTop',context),876,'Word and HTML restore a reflowed text anchor');
+  vm.runInContext('body.childNodes=[];root.scrollTop=0;resumeHtml(testDoc)',context);
+  assert.equal(vm.runInContext('root.scrollTop',context),500,'missing anchor retains scroll progress');
+  vm.runInContext('root.scrollTop=1400.25;saveHtmlLocation(testDoc,root)',context);
+  assert.equal(JSON.parse(decodeURIComponent(messages.at(-1).slice(9))).progress,1,'fractional scroll at the end stays valid');
   console.log('PASS: EPUB and HTML/DOCX completion, image decode, operation queue and errors');
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

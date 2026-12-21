@@ -5,7 +5,7 @@ namespace books {
 // UI-thread owner; asynchronous callbacks hold weak references to its implementation.
 class Reader {
 public:
-    Reader(HWND dialog, HWND cover, std::function<void()> toggleFullscreen);
+    Reader(HWND dialog, HWND cover, std::function<void()> toggleFullscreen, const std::filesystem::path& dataDirectory={});
     ~Reader();
     void select(const std::filesystem::path& path);
     std::shared_ptr<PdfSession> pdfSession() const;

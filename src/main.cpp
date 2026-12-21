@@ -847,7 +847,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if(argc>=3 && argv[1]==L"--send") for(int i=2;i<argc;++i) launchFiles.emplace_back(argv[i]);
         else if(argc>=2 && argv[1]==L"--shell") launchFiles=receiveShellSelection();
         else if(browse && argc==3 && argv[2]!=L"--test-sending") {
-            launchFolder=argv[2];
+            // Resolve relative input before forwarding to a process with a different working directory.
+            launchFolder=fs::absolute(fs::path(argv[2])).lexically_normal();
             if(auto validation=browseFolderError(launchFolder);!validation.empty())throw std::runtime_error(utf8(validation));
         }
     } catch(const std::exception& e) { error(nullptr,wide(e.what())); curl_global_cleanup(); if(SUCCEEDED(com)) CoUninitialize(); return 1; }

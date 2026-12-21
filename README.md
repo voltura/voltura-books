@@ -55,8 +55,9 @@ A single-page, image-only EPUB opening that repeats the displayed cover resource
 is skipped; distinct or ambiguous opening sections are kept.
 The fullscreen control appears near the top-right on the cover and while reading.
 The details panel also has a **Full screen** button. **F11** toggles
-fullscreen and **Esc** returns to Browse books without closing it. Your current
-location is retained when changing view size, but is not saved between books.
+fullscreen and **Esc** returns to Browse books without closing it. When you return to a book, open it as usual to continue where you left off, even after restarting Voltura Books. Selecting a file to preview its cover keeps your saved place.
+
+Voltura Books remembers the PDF page, EPUB text location, or document scroll position. Word and HTML files use the closest available position if the layout changes. Positions are stored locally in `%LOCALAPPDATA%\Voltura Books\positions.ini`, separately from sending history. Moving, renaming or changing a file can start it from the beginning. To clear all saved positions, close the app and delete that file.
 Image previews (JPEG, PNG, GIF, and BMP) also support fullscreen through the
 **Full screen** button, the corner icon, or **F11**, without page arrows.
 TXT files open in a native read-only, word-wrapped reader. Scroll normally or use

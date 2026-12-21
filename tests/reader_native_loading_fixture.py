@@ -13,3 +13,8 @@ with tempfile.TemporaryDirectory(prefix='books-native-loading-') as folder:
     images[0].save(folder / 'read.pdf', save_all=True, append_images=images[1:])
     (folder / 'read.doc').write_bytes(b'cancelled before parsing')
     subprocess.run([sys.argv[1], str(folder)], check=True, timeout=50)
+    (folder / 'other').mkdir()
+    (folder / 'other' / 'read.pdf').write_bytes((folder / 'read.pdf').read_bytes())
+    for mode in ('--save', '--resume'):
+        subprocess.run([sys.argv[1], str(folder), mode], check=True, timeout=25)
+    assert b'read.txt' not in (folder / 'positions.ini').read_bytes()

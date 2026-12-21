@@ -112,7 +112,7 @@ void saveSettings(const Settings& s, const std::wstring& password) {
 void removeSettings() {
     if (!CredDeleteW(CredentialName, CRED_TYPE_GENERIC, 0) && GetLastError() != ERROR_NOT_FOUND)
         throw std::runtime_error("Could not remove the saved password.");
-    for (auto name : {L"settings.ini", L"browser.ini", L"settings.pending.ini", L"sent-books.tsv"}) {
+    for (auto name : {L"settings.ini", L"browser.ini", L"positions.ini", L"settings.pending.ini", L"sent-books.tsv"}) {
         auto path = localData() / name;
         if (!DeleteFileW(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)
             throw std::runtime_error("Could not remove saved settings.");
