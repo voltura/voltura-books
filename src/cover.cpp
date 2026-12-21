@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -128,8 +129,9 @@ Bytes coverBytes(Zip& zip,std::string* selectedPath=nullptr) {
     return {};
 }
 }
-BookDetails loadBookDetails(const std::filesystem::path& file) noexcept {
+BookDetails loadBookDetails(const std::filesystem::path& file,unsigned knownPages) noexcept {
     BookDetails details;
+    details.pages=knownPages;
     try {
         auto format=fileFormat(file.extension().wstring()); if(!format) return details;
         // Cached/fast Windows properties only: never start an external editor.
@@ -146,6 +148,7 @@ BookDetails loadBookDetails(const std::filesystem::path& file) noexcept {
             details.title=read(PKEY_Title); details.author=read(PKEY_Author);
         }
         if(std::wstring(format->extension)==L".pdf") {
+            if(knownPages)return details;
             auto storage=winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(file.wstring()).get();
             details.pages=winrt::Windows::Data::Pdf::PdfDocument::LoadFromFileAsync(storage).get().PageCount();
             return details;
@@ -191,7 +194,14 @@ BookDetails loadBookDetails(const std::filesystem::path& file) noexcept {
     return details;
 }
 
-static HBITMAP loadImage(const std::filesystem::path& epub, int width, int height, unsigned pageIndex) noexcept {
+struct PdfSession {
+    std::mutex mutex;
+    winrt::Windows::Data::Pdf::PdfDocument document{nullptr};
+    std::filesystem::path path;
+};
+std::shared_ptr<PdfSession> newPdfSession(){return std::make_shared<PdfSession>();}
+static HBITMAP loadImage(const std::filesystem::path& epub, int width, int height, unsigned pageIndex,
+                         PdfSession* session=nullptr,unsigned* pages=nullptr) noexcept {
     try {
         if(width<=0 || height<=0 || width>16384 || height>16384 || static_cast<uint64_t>(width)*height>64000000) return nullptr;
         auto format=fileFormat(epub.extension().wstring()); if(!format) return nullptr;
@@ -203,9 +213,20 @@ static HBITMAP loadImage(const std::filesystem::path& epub, int width, int heigh
             if(FAILED(factory->CreateDecoderFromFilename(epub.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder))) return nullptr;
         } else if(std::wstring(format->extension)==L".pdf") {
             using namespace winrt::Windows;
-            auto file=Storage::StorageFile::GetFileFromPathAsync(epub.wstring()).get();
-            auto document=Data::Pdf::PdfDocument::LoadFromFileAsync(file).get();
-            if(pageIndex>=document.PageCount() || document.IsPasswordProtected()) return nullptr;
+            PdfSession oneShot;
+            auto& current=session?*session:oneShot;
+            std::lock_guard lock(current.mutex);
+            if(!current.document || current.path!=epub) {
+                auto file=Storage::StorageFile::GetFileFromPathAsync(epub.wstring()).get();
+                auto opened=Data::Pdf::PdfDocument::LoadFromFileAsync(file).get();
+                if(opened.IsPasswordProtected())return nullptr;
+                current.path=epub;
+                current.document=std::move(opened);
+            }
+            auto& document=current.document;
+            const auto count=document.PageCount();
+            if(pages)*pages=count;
+            if(pageIndex>=count)return nullptr;
             auto page=document.GetPage(pageIndex); auto size=page.Size();
             if(size.Width<=0 || size.Height<=0) return nullptr;
             const double scale=(std::min)(width/size.Width,height/size.Height);
@@ -263,10 +284,10 @@ HBITMAP loadCover(const std::filesystem::path& file,int width,int height) noexce
     if(!image&&(width>2048 || height>2048)) return nullptr;
     return loadImage(file,width,height,0);
 }
-HBITMAP loadPdfPage(const std::filesystem::path& file,unsigned page,int width,int height) noexcept {
-    return loadImage(file,width,height,page);
+HBITMAP loadPdfPage(const std::filesystem::path& file,unsigned page,int width,int height,PdfSession* session,unsigned* pages) noexcept {
+    return loadImage(file,width,height,page,session,pages);
 }
-std::shared_ptr<EpubResources> loadEpubResources(const std::filesystem::path& file) noexcept {
+std::shared_ptr<EpubResources> loadEpubResources(const std::filesystem::path& file,const std::function<bool()>& cancelled) noexcept {
     try {
         if(std::filesystem::file_size(file)>50000000) return {};
         Zip zip; zip.file=_wfopen(file.c_str(),L"rb");
@@ -275,6 +296,7 @@ std::shared_ptr<EpubResources> loadEpubResources(const std::filesystem::path& fi
         if(!count || count>10000) return {};
         auto result=std::make_shared<EpubResources>(); size_t total=0;
         for(unsigned i=0;i<count;++i) {
+            if(cancelled&&cancelled())return {};
             mz_zip_archive_file_stat entry{};
             if(!mz_zip_reader_file_stat(&zip.archive,i,&entry) || entry.m_is_encrypted || mz_zip_reader_get_filename(&zip.archive,i,nullptr,0)>sizeof(entry.m_filename)) return {};
             if(entry.m_is_directory) continue;

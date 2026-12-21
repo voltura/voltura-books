@@ -8,6 +8,7 @@ public:
     Reader(HWND dialog, HWND cover, std::function<void()> toggleFullscreen);
     ~Reader();
     void select(const std::filesystem::path& path);
+    std::shared_ptr<PdfSession> pdfSession() const;
     void previewReady(unsigned pages, bool hasCover);
     void imageLoading(uint64_t request);
     void imageLoaded(uint64_t request);

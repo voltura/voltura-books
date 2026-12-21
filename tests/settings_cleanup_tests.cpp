@@ -31,7 +31,7 @@ int main() {
     passed &= books::loadBrowseFolder()==chosen;
     books::fs::create_directories(data/L"Updates");
     books::fs::create_directories(data/L"Reader");
-    for(auto file:{data/L"settings.pending.ini",data/L"sent-books.tsv",data/L"Reader"/L"cache",data/L"Updates"/L"VolturaBooks-Setup-0.2.0-win-x64.exe"}) {
+    for(auto file:{data/L"browser.ini",data/L"settings.pending.ini",data/L"sent-books.tsv",data/L"Reader"/L"cache",data/L"Updates"/L"VolturaBooks-Setup-0.2.0-win-x64.exe"}) {
         std::ofstream stream(file); stream<<"fixture";
     }
     books::removeSettings();

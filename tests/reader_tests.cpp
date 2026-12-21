@@ -81,8 +81,15 @@ int wmain(int argc,wchar_t** argv) {
     CHECK(books::archivePath(L"https://evil.invalid/OPS/a.xhtml").empty());
     CHECK(!books::loadEpubResources(root/L"traversal.epub"));
     CHECK(!books::loadEpubResources(root/L"encrypted.epub"));
+    CHECK(!books::loadEpubResources(root/L"book.epub",[]{return true;}));
+    CHECK(SendMessageW(reader->cover,WM_GETDLGCODE,VK_RETURN,0)&DLGC_WANTMESSAGE);
+    CHECK(SendMessageW(reader->host,WM_GETDLGCODE,VK_RETURN,0)&DLGC_WANTMESSAGE);
     reader->select(root/L"three.pdf");state.reader->previewReady(3,true);
     CHECK(state.reader->canFullscreen());
+    auto session=state.reader->pdfSession();
+    CHECK(session!=nullptr);
+    CHECK(SendMessageW(GetDlgItem(window,IDC_FILE_LIST),WM_GETDLGCODE,VK_RETURN,0)&DLGC_WANTMESSAGE);
+    CHECK(SendMessageW(GetDlgItem(window,IDC_FILE_GRID),WM_GETDLGCODE,VK_RETURN,0)&DLGC_WANTMESSAGE);
     // The production theme must not swallow the owner's arrow painting.
     SendMessageW(window,WM_THEMECHANGED,0,0);
     RECT viewport{};GetClientRect(reader->host,&viewport);
@@ -115,7 +122,10 @@ int wmain(int argc,wchar_t** argv) {
     SendMessageW(window,WM_COMMAND,IDCANCEL,0);CHECK(!state.fullscreen&&IsWindow(window));CHECK(waitFor([&]{return !reader->loading;}));
     RECT after{};GetWindowRect(window,&after);CHECK(EqualRect(&before,&after));CHECK(style==GetWindowLongPtrW(window,GWL_STYLE));CHECK(reader->page==2);
     reader->navigate(-1);CHECK(waitFor([&]{return !reader->loading;}));reader->navigate(-1);CHECK(!reader->active&&reader->page==0);
+    CHECK(session==state.reader->pdfSession());
     reader->select(root/L"single.pdf");state.reader->previewReady(1,true);CHECK(!reader->can(1));
+    CHECK(session!=state.reader->pdfSession());
+    session.reset();
     for(auto id:{IDC_FILE_LIST,IDC_FILE_GRID,IDC_SEARCH,IDC_SORT,IDC_FULLSCREEN_READER}) {
         auto control=GetDlgItem(window,id);SetFocus(control);
         PostMessageW(control,WM_KEYDOWN,VK_F11,0);CHECK(waitFor([&]{return state.fullscreen;}));
@@ -135,8 +145,13 @@ int wmain(int argc,wchar_t** argv) {
     CHECK(!IsWindowVisible(reader->fullscreenNotice));
     CHECK(waitFor([&]{return !reader->loading;}));
     CHECK(GetWindowLongPtrW(reader->buttons[2],GWL_EXSTYLE)&WS_EX_LAYERED);
-    reader->select(root/L"book.epub");CHECK(waitFor([&]{return !reader->loading;}));CHECK(reader->available);
-    reader->navigate(1);CHECK(waitFor([&]{return !reader->loading;},30000));CHECK(reader->active&&!reader->failed);
+    state.current=root/L"book.epub";
+    reader->select(state.current);CHECK(waitFor([&]{return !reader->loading;}));CHECK(reader->available);
+    auto started=GetTickCount64();
+    SendMessageW(window,WM_COMMAND,IDC_READ_BOOK,0);
+    CHECK(waitFor([&]{return !reader->loading;},30000));CHECK(reader->active&&!reader->failed);
+    std::cout<<"EPUB Read to ready: "<<GetTickCount64()-started<<" ms\n";
+    state.current.clear();
     if(reader->web&&!reader->active)std::wcout<<L"Web diagnostics: "<<script(reader->web.Get(),L"JSON.stringify({html:document.getElementById('book').outerHTML,opened:book.isOpen,spine:book.spine.items.map(i=>i.url),body:document.querySelector('iframe')?.contentDocument?.documentElement?.outerHTML})")<<std::endl;
     if(reader->web&&reader->active){
         auto content=script(reader->web.Get(),L"document.querySelector('iframe').contentDocument.body.textContent");std::wcout<<L"EPUB content: "<<content.substr(0,100)<<L"\n";CHECK(content.find(L"First chapter")!=std::wstring::npos);
@@ -197,7 +212,7 @@ int wmain(int argc,wchar_t** argv) {
     CHECK(!books::loadCover(imagePath,16385,2160));CHECK(!books::loadCover(imagePath,16384,16384));
     // Exercise the real Browse Books refresh worker, not only the reader controls.
     state.current=imagePath;reader->select(imagePath);
-    auto initialPreview=std::make_shared<books::Preview>();initialPreview->cover=books::loadCover(imagePath,400,600);
+    auto initialPreview=std::make_shared<books::Preview>();initialPreview->cover.reset(books::loadCover(imagePath,400,600),[](HBITMAP image){DeleteObject(image);});
     {std::lock_guard lock(state.worker->mutex);state.worker->result=initialPreview;}
     state.reader->previewReady(0,true);reader->key(VK_F11);CHECK(state.fullscreen);
     CHECK(waitFor([&]{std::lock_guard lock(state.worker->mutex);return state.worker->result!=initialPreview&&state.worker->result&&state.worker->result->cover;}));

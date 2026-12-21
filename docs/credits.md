@@ -11,7 +11,7 @@ Standard Ebooks dedicates its original contributions to the public domain under
 [CC0](https://creativecommons.org/publicdomain/zero/1.0/). The source text and artwork
 are public domain in the United States; copyright rules can differ elsewhere.
 
-The screenshot is a preview of the application's sending view. The EPUB is not
+The screenshots show the sending and browsing views. The EPUB is not
 included with Voltura Books. Standard Ebooks is not affiliated with this app.
 
 Voltura Books code, website, and original branding are available under the [MIT license](https://github.com/voltura/voltura-books/blob/main/LICENSE).

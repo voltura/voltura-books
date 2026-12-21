@@ -72,7 +72,8 @@ BEGIN
     CONTROL "Resize file and preview panels", IDC_PANEL_DIVIDER, "Static", SS_NOTIFY, 241, 100, 6, 239
     CONTROL "Book preview", IDC_COVER, "Static", SS_OWNERDRAW, 252, 100, 178, 239
     CONTROL "", IDC_FILENAME, "Static", SS_OWNERDRAW, 446, 100, 220, 141
-    PUSHBUTTON "Read in full screen", IDC_FULLSCREEN_READER, 471, 248, 170, 18
+    PUSHBUTTON "Read", IDC_READ_BOOK, 471, 248, 65, 18
+    PUSHBUTTON "Full screen", IDC_FULLSCREEN_READER, 541, 248, 100, 18
     PUSHBUTTON "Download and view", IDC_DOWNLOAD_VIEW, 471, 248, 170, 18
     PUSHBUTTON "Open with default app", IDC_OPEN_FILE, 471, 271, 170, 18
     PUSHBUTTON "Open file location", IDC_OPEN_FOLDER, 471, 294, 170, 18

@@ -13,6 +13,7 @@
 #include <set>
 #include <map>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <commctrl.h>
@@ -33,9 +34,9 @@ constexpr UINT GridSelectionChanged=WM_APP+25;
 constexpr int MaximumSelection=100;
 constexpr unsigned AnchorRight=1,AnchorBottom=2,GrowWidth=4,GrowHeight=8;
 struct LayoutControl { int id; unsigned flags; };
-constexpr std::array<LayoutControl,18> LayoutControls{{
+constexpr std::array<LayoutControl,19> LayoutControls{{
     {IDC_REFRESH,AnchorRight},{IDC_FOLDER,AnchorRight},{IDC_FILENAME,AnchorRight},
-    {IDC_FULLSCREEN_READER,AnchorRight|AnchorBottom},{IDC_DOWNLOAD_VIEW,AnchorRight|AnchorBottom},
+    {IDC_READ_BOOK,AnchorRight|AnchorBottom},{IDC_FULLSCREEN_READER,AnchorRight|AnchorBottom},{IDC_DOWNLOAD_VIEW,AnchorRight|AnchorBottom},
     {IDC_OPEN_FILE,AnchorRight|AnchorBottom},{IDC_OPEN_FOLDER,AnchorRight|AnchorBottom},
     {IDC_COPY_PATH,AnchorRight|AnchorBottom},{IDC_SCAN_STATUS,AnchorRight|AnchorBottom},
     {IDOK,AnchorRight|AnchorBottom},{IDCANCEL,AnchorRight|AnchorBottom},
@@ -64,11 +65,19 @@ struct Thumbnails {
     ~Thumbnails(){for(auto [path,image]:images) if(image) DeleteObject(image);}
 };
 struct Preview {
-    HBITMAP cover=nullptr; BookDetails details;
+    std::shared_ptr<std::remove_pointer_t<HBITMAP>> cover;
+    BookDetails details;
     bool downloadRequested=false,downloaded=false;
-    ~Preview() { if(cover) DeleteObject(cover); }
+};
+struct CachedPreview {
+    fs::path path;
+    int width,height;
+    ULONGLONG stamp,size,bytes;
+    std::shared_ptr<Preview> preview;
 };
 struct Worker {
+    std::shared_ptr<PdfSession> pdf;
+    size_t folderGeneration=0;
     std::mutex mutex; std::condition_variable wake;
     bool stop=false,pending=false,hydrate=false; size_t version=0;
     fs::path path; int width=0,height=0;
@@ -102,6 +111,8 @@ struct Browser {
     SIZE initialClientSize{};
     UINT layoutDpi=96;
     std::array<RECT,LayoutControls.size()> initialBounds{};
+    fs::path layoutFile;
+    bool maximized=false,readPending=false;
     bool layoutReady=false;
     bool resizing=false;
     bool draggingDivider=false;
@@ -111,7 +122,7 @@ struct Browser {
     std::vector<fs::path> files,allFiles,directFiles,gridFiles,selected;
     std::array<bool,std::size(GroupNames)> enabled{};
     bool allTypes=true,tiles=false,rebuilding=false;
-    bool gridSelectionPending=false,suppressMenuClick=false;
+    bool tileRefreshPending=false,gridSelectionPending=false,suppressMenuClick=false;
     bool includeSubfolders=false,scanActive=false;
     bool hydrating=false;
     size_t scanGeneration=0,subfolderFilesFound=0;
@@ -119,6 +130,8 @@ struct Browser {
     bool rememberInitialFolder=false;
     BrowserMenuActions menuActions;
     HIMAGELIST imageList=nullptr;
+    std::map<fs::path,int> tileIndex;
+    std::set<fs::path> renderedTiles;
     std::shared_ptr<Thumbnails> thumbnails=std::make_shared<Thumbnails>();
     std::map<fs::path,unsigned long long> sizes;
     std::map<fs::path,unsigned long long> modified;
@@ -131,7 +144,7 @@ struct Browser {
     ~Browser() {
         { std::lock_guard lock(thumbnails->mutex); thumbnails->stop=true; } thumbnails->wake.notify_one();
         if(imageList) ImageList_Destroy(imageList);
-        { std::lock_guard lock(worker->mutex); worker->stop=true; } worker->wake.notify_one();
+        { std::lock_guard lock(worker->mutex); worker->stop=true; worker->pdf.reset(); } worker->wake.notify_one();
         { std::lock_guard lock(scanWorker->mutex); scanWorker->stop=true; ++scanWorker->generation; scanWorker->window=nullptr; scanWorker->updates.clear(); }
         for(auto [extension,icon]:icons) if(icon) DestroyIcon(icon);
     }
@@ -157,8 +170,24 @@ bool hydrateFile(const fs::path& path,const std::shared_ptr<Worker>& worker,size
 bool needsDownload(const Browser& state,const fs::path& path) {
     return !path.empty()&&!state.hydratedFiles.contains(path)&&cloudPlaceholder(path);
 }
+void positionFullscreenButton(HWND window,const Browser& state,bool enlarged){
+    if(!state.layoutReady)return;
+    const auto button=GetDlgItem(window,IDC_FULLSCREEN_READER);
+    RECT full{},read{};
+    GetWindowRect(GetDlgItem(window,IDC_DOWNLOAD_VIEW),&full);
+    GetWindowRect(GetDlgItem(window,IDC_READ_BOOK),&read);
+    MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&full),2);
+    MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&read),2);
+    const auto left=enlarged?full.left:read.right+MulDiv(5,GetDpiForWindow(window),96);
+    SetWindowPos(button,nullptr,left,full.top,full.right-left,full.bottom-full.top,SWP_NOZORDER|SWP_NOACTIVATE);
+}
 void updateDownloadAction(HWND window,const Browser& state) {
     const bool download=state.hydrating||needsDownload(state,state.current);
+    if(state.fullscreen)return;
+    auto format=fileFormat(state.current.extension().wstring());
+    const bool enlarged=format&&(std::wstring_view(format->extension)==L".pdf"||std::string_view(format->mime).starts_with("image/"));
+    ShowWindow(GetDlgItem(window,IDC_READ_BOOK),download||enlarged?SW_HIDE:SW_SHOW);
+    positionFullscreenButton(window,state,enlarged);
     ShowWindow(GetDlgItem(window,IDC_DOWNLOAD_VIEW),download?SW_SHOW:SW_HIDE);
     ShowWindow(GetDlgItem(window,IDC_FULLSCREEN_READER),download?SW_HIDE:SW_SHOW);
     SetDlgItemTextW(window,IDC_DOWNLOAD_VIEW,state.hydrating?L"Downloading\u2026":L"Download and view");
@@ -184,6 +213,12 @@ void updateHotItem(HWND list,bool clear=false) {
     }
 }
 LRESULT CALLBACK hoverItemsProc(HWND list,UINT message,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR) {
+    if(message==WM_GETDLGCODE&&wp==VK_RETURN)return DLGC_WANTMESSAGE;
+    if(message==WM_KEYDOWN&&wp==VK_RETURN){
+        if(lp&(1LL<<30))return 0;
+        SendMessageW(GetParent(list),WM_COMMAND,IDC_READ_BOOK,0);
+        return 0;
+    }
     if(message==WM_KEYDOWN&&wp==L'A'&&(GetKeyState(VK_CONTROL)&0x8000)) {
         auto parent=GetParent(list);auto state=reinterpret_cast<Browser*>(GetWindowLongPtrW(parent,DWLP_USER));
         if(state)state->rebuilding=true;
@@ -218,6 +253,7 @@ void limitSelection(HWND window) {
     if(count==MaximumSelection+1&&caret>=0&&SendMessageW(list,LB_GETSEL,caret,0)>0)SendMessageW(list,LB_SETSEL,FALSE,caret);
     else for(size_t i=MaximumSelection;i<selected.size();++i)SendMessageW(list,LB_SETSEL,FALSE,selected[i]);
 }
+void resizePreview(HWND window,Browser& state);
 void toggleFullscreen(HWND window,Browser& state) {
     if(!state.reader || (!state.fullscreen&&!state.reader->canFullscreen()))return;
     auto cover=GetDlgItem(window,IDC_COVER);
@@ -247,13 +283,16 @@ void toggleFullscreen(HWND window,Browser& state) {
     }
     EnableWindow(GetDlgItem(window,IDC_REFRESH),!state.fullscreen);
     state.reader->fullscreen(state.fullscreen);
+    if(!state.fullscreen)updateDownloadAction(window,state);
     // Re-measure after restored child placement so the active WebView reflows
     // to the smaller browse preview viewport.
     state.reader->resize();
     SetFocus(state.reader->reading()?state.reader->window():cover);InvalidateRect(window,nullptr,TRUE);
-    // Decode image previews for the new viewport instead of stretching a thumbnail.
+    // Re-render the cover for the new viewport before showing fine details.
     auto format=fileFormat(state.current.extension().wstring());
-    if(format&&std::string(format->mime).starts_with("image/")) {
+    if(state.reader->pdfSession()){
+        resizePreview(window,state);
+    }else if(format&&std::string(format->mime).starts_with("image/")) {
         RECT bounds{};GetClientRect(cover,&bounds);
         {std::lock_guard lock(state.worker->mutex);++state.worker->version;state.worker->path=state.current;state.worker->width=bounds.right;state.worker->height=bounds.bottom;state.worker->pending=true;state.reader->imageLoading(state.worker->version);}
         state.worker->wake.notify_one();
@@ -280,6 +319,18 @@ std::wstring compactTilePath(const Browser& state,const fs::path& path,size_t ma
     const auto room=maximum>4+extension.size()+4 ? maximum-4-extension.size()-3 : 0;
     return room ? L"...\\"+filename.substr(0,room)+L"..."+extension : label;
 }
+int addTile(HWND window,Browser& state,const fs::path& path,HBITMAP cover){
+    auto grid=GetDlgItem(window,IDC_FILE_GRID);
+    int width=0,height=0;
+    ImageList_GetIconSize(state.imageList,&width,&height);
+    auto dc=GetDC(grid); auto memory=CreateCompatibleDC(dc); auto bitmap=CreateCompatibleBitmap(dc,width,height);
+    auto previous=SelectObject(memory,bitmap); RECT bounds{0,0,width,height};
+    auto brush=CreateSolidBrush(usesDarkTheme(window) ? RGB(32,32,32) : GetSysColor(COLOR_WINDOW)); FillRect(memory,&bounds,brush); DeleteObject(brush);
+    drawBookCover(memory,bounds,cover,path.extension().wstring());
+    SelectObject(memory,previous); int image=ImageList_Add(state.imageList,bitmap,nullptr);
+    DeleteObject(bitmap); DeleteDC(memory); ReleaseDC(grid,dc);
+    return image;
+}
 void rebuildGrid(HWND window,Browser& state) {
     auto grid=GetDlgItem(window,IDC_FILE_GRID);
     if(!state.tiles) return;
@@ -291,6 +342,7 @@ void rebuildGrid(HWND window,Browser& state) {
     POINT origin{}; ListView_GetOrigin(grid,&origin);
     SendMessageW(grid,WM_SETREDRAW,FALSE,0);
     ListView_DeleteAllItems(grid);
+    state.tileIndex.clear();state.renderedTiles.clear();
     if(state.imageList) { ListView_SetImageList(grid,nullptr,LVSIL_NORMAL); ImageList_Destroy(state.imageList); }
     const int width=MulDiv(80,GetDpiForWindow(window),96),height=MulDiv(104,GetDpiForWindow(window),96);
     state.imageList=ImageList_Create(width,height,ILC_COLOR32|ILC_MASK,16,16);
@@ -301,13 +353,10 @@ void rebuildGrid(HWND window,Browser& state) {
         const auto& path=state.files[i]; auto format=fileFormat(path.extension().wstring());
         int image=format && icons.contains(format->extension) ? icons[format->extension] : 0;
         if(auto found=state.thumbnails->images.find(path); found!=state.thumbnails->images.end()) {
-            auto dc=GetDC(grid); auto memory=CreateCompatibleDC(dc); auto bitmap=CreateCompatibleBitmap(dc,width,height);
-            auto previous=SelectObject(memory,bitmap); RECT bounds{0,0,width,height};
-            auto brush=CreateSolidBrush(usesDarkTheme(window) ? RGB(32,32,32) : GetSysColor(COLOR_WINDOW)); FillRect(memory,&bounds,brush); DeleteObject(brush);
-            drawBookCover(memory,bounds,found->second,path.extension().wstring());
-            SelectObject(memory,previous); image=ImageList_Add(state.imageList,bitmap,nullptr);
-            DeleteObject(bitmap); DeleteDC(memory); ReleaseDC(grid,dc);
+            image=addTile(window,state,path,found->second);
+            state.renderedTiles.insert(path);
         }
+        state.tileIndex.emplace(path,static_cast<int>(i));
         auto name=compactTilePath(state,path); LVITEMW item{}; item.mask=LVIF_TEXT|LVIF_IMAGE; item.iItem=static_cast<int>(i); item.pszText=name.data(); item.iImage=image;
         ListView_InsertItem(grid,&item);
         if(path==focused) ListView_SetItemState(grid,static_cast<int>(i),LVIS_FOCUSED,LVIS_FOCUSED);
@@ -321,6 +370,26 @@ void rebuildGrid(HWND window,Browser& state) {
     lock.unlock();
     SendMessageW(grid,WM_SETREDRAW,TRUE,0); InvalidateRect(grid,nullptr,TRUE);
     state.rebuilding=false;
+}
+void refreshTiles(HWND window,Browser& state){
+    if(!state.tiles||!state.imageList)return;
+    std::vector<std::pair<int,int>> changed;
+    {
+        std::unique_lock lock(state.thumbnails->mutex);
+        for(const auto& [path,bitmap]:state.thumbnails->images){
+            auto item=state.tileIndex.find(path);
+            if(item==state.tileIndex.end()||state.renderedTiles.contains(path))continue;
+            // Leave room for 32 fresh tiles after compacting the 256-entry cache.
+            if(state.renderedTiles.size()>=288){lock.unlock();rebuildGrid(window,state);return;}
+            int image=addTile(window,state,path,bitmap);
+            if(image>=0){changed.emplace_back(item->second,image);state.renderedTiles.insert(path);}
+        }
+    }
+    auto grid=GetDlgItem(window,IDC_FILE_GRID);
+    for(auto [index,image]:changed){
+        LVITEMW item{};item.mask=LVIF_IMAGE;item.iItem=index;item.iImage=image;
+        ListView_SetItem(grid,&item);
+    }
 }
 void setView(HWND window,Browser& state,bool tiles) {
     state.tiles=tiles;
@@ -348,7 +417,6 @@ int availableDividerWidth(HWND window,const Browser& state) {
     return (std::max)(0,static_cast<int>(client.right)-MulDiv(state.initialClientSize.cx,GetDpiForWindow(window),state.layoutDpi));
 }
 int dividerOffset(HWND window,const Browser& state) {
-    if(!IsZoomed(window))return 0;
     return (std::min)(availableDividerWidth(window,state),MulDiv(state.dividerExtraWidth,GetDpiForWindow(window),state.layoutDpi));
 }
 void layoutBrowser(HWND window,const Browser& state) {
@@ -370,8 +438,59 @@ void layoutBrowser(HWND window,const Browser& state) {
         SetWindowPos(GetDlgItem(window,id),nullptr,left,top,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
     }
     updateListScrollbar(GetDlgItem(window,state.tiles?IDC_FILE_GRID:IDC_FILE_LIST),GetDlgItem(window,IDC_BOOK_SCROLL));
+    positionFullscreenButton(window,state,!(GetWindowLongPtrW(GetDlgItem(window,IDC_READ_BOOK),GWL_STYLE)&WS_VISIBLE));
     if(state.reader)state.reader->resize();
     InvalidateRect(window,nullptr,TRUE);
+}
+// WINDOWPLACEMENT stores normal bounds in workspace coordinates. Never
+// persist the borderless reader rectangle or a minimized show command.
+void saveBrowserLayout(HWND window,const Browser& state) {
+    if(state.layoutFile.empty()||!state.layoutReady)return;
+    WINDOWPLACEMENT placement{sizeof(placement)};
+    if(state.fullscreen)placement=state.placement;
+    else if(!GetWindowPlacement(window,&placement))return;
+    const auto& r=placement.rcNormalPosition;
+    if(IsRectEmpty(&r))return;
+    std::error_code error;
+    fs::create_directories(state.layoutFile.parent_path(),error);
+    if(error)return;
+    wchar_t value[192]{};
+    swprintf_s(value,L"%ld %ld %ld %ld %u %d %d",r.left,r.top,r.right,r.bottom,
+        state.fullscreen?state.savedDpi:GetDpiForWindow(window),state.maximized,
+        MulDiv(state.dividerExtraWidth,96,state.layoutDpi));
+    WritePrivateProfileStringW(L"Browse",L"Layout",value,state.layoutFile.c_str());
+}
+void restoreBrowserLayout(HWND window,Browser& state) {
+    if(state.layoutFile.empty())return;
+    wchar_t value[192]{};
+    GetPrivateProfileStringW(L"Browse",L"Layout",L"",value,192,state.layoutFile.c_str());
+    RECT r{};
+    unsigned dpi=0;
+    int maximized=0,split=0;
+    if(swscanf_s(value,L"%ld %ld %ld %ld %u %d %d",&r.left,&r.top,&r.right,&r.bottom,&dpi,&maximized,&split)!=7||
+       dpi<48||dpi>960||split<0||split>32768||r.left< -100000||r.top< -100000||
+       r.right>100000||r.bottom>100000||IsRectEmpty(&r))return;
+    WINDOWPLACEMENT placement{sizeof(placement)};
+    if(!GetWindowPlacement(window,&placement))return;
+    MONITORINFO info{sizeof(info)};
+    auto monitor=MonitorFromRect(&r,MONITOR_DEFAULTTONEAREST);
+    if(!GetMonitorInfoW(monitor,&info))return;
+    UINT targetDpi=state.layoutDpi,vertical=targetDpi;
+    if(FAILED(GetDpiForMonitor(monitor,MDT_EFFECTIVE_DPI,&targetDpi,&vertical)))targetDpi=state.layoutDpi;
+    auto work=info.rcWork;
+    OffsetRect(&work,info.rcMonitor.left-work.left,info.rcMonitor.top-work.top);
+    const auto& initial=placement.rcNormalPosition;
+    const LONG minWidth=MulDiv(initial.right-initial.left,targetDpi,state.layoutDpi);
+    const LONG minHeight=MulDiv(initial.bottom-initial.top,targetDpi,state.layoutDpi);
+    const LONG width=(std::min)(work.right-work.left,(std::max)(minWidth,LONG(MulDiv(r.right-r.left,targetDpi,dpi))));
+    const LONG height=(std::min)(work.bottom-work.top,(std::max)(minHeight,LONG(MulDiv(r.bottom-r.top,targetDpi,dpi))));
+    const LONG x=std::clamp(r.left,work.left,work.right-width);
+    const LONG y=std::clamp(r.top,work.top,work.bottom-height);
+    placement.rcNormalPosition={x,y,x+width,y+height};
+    placement.showCmd=maximized?SW_SHOWMAXIMIZED:SW_SHOWNORMAL;
+    state.dividerExtraWidth=MulDiv(split,state.layoutDpi,96);
+    SetWindowPlacement(window,&placement);
+    layoutBrowser(window,state);
 }
 void resizePreview(HWND window,Browser& state) {
     if(state.current.empty() || state.hydrating)return;
@@ -392,10 +511,10 @@ LRESULT CALLBACK dividerProc(HWND divider,UINT message,WPARAM wp,LPARAM lp,UINT_
     auto window=GetParent(divider);
     auto state=reinterpret_cast<Browser*>(GetWindowLongPtrW(window,DWLP_USER));
     if(!state)return DefSubclassProc(divider,message,wp,lp);
-    if(message==WM_SETCURSOR && reinterpret_cast<HWND>(wp)==divider && IsZoomed(window) && !state->fullscreen) {
+    if(message==WM_SETCURSOR && reinterpret_cast<HWND>(wp)==divider && availableDividerWidth(window,*state)>0 && !state->fullscreen) {
         SetCursor(LoadCursorW(nullptr,IDC_SIZEWE));return TRUE;
     }
-    if(message==WM_LBUTTONDOWN && IsZoomed(window) && !state->fullscreen) {
+    if(message==WM_LBUTTONDOWN && availableDividerWidth(window,*state)>0 && !state->fullscreen) {
         POINT point{};GetCursorPos(&point);
         state->draggingDivider=true;
         state->dragStartX=point.x;
@@ -483,7 +602,7 @@ void paintPanels(HWND window) {
     }
     SelectObject(dc,oldPen); SelectObject(dc,oldBrush); DeleteObject(pen); EndPaint(window,&paint);
 }
-void selectFile(HWND window,Browser& state,bool clearPreview=false,bool reloadUnchanged=true) {
+void selectFile(HWND window,Browser& state,bool clearPreview=false,bool reloadUnchanged=false) {
     limitSelection(window);
     int count=static_cast<int>(SendDlgItemMessageW(window,IDC_FILE_LIST,LB_GETSELCOUNT,0,0));
     std::wstring button=state.previewOnly ? (count<=1 ? L"Test sending" : L"Test sending "+std::to_wstring(count)+L" books") : count<=0 ? L"Send books" : count==1 ? L"Send book" : L"Send "+std::to_wstring(count)+L" books";
@@ -491,13 +610,19 @@ void selectFile(HWND window,Browser& state,bool clearPreview=false,bool reloadUn
     int index=static_cast<int>(SendDlgItemMessageW(window,IDC_FILE_LIST,LB_GETCARETINDEX,0,0));
     auto previous=state.current;
     state.current=!clearPreview && index>=0 && static_cast<size_t>(index)<state.files.size() ? state.files[index] : fs::path{};
-    if(previous!=state.current){state.hydrating=false;if(state.reader)state.reader->select(state.current);}
+    if(previous!=state.current){
+        state.readPending=false;
+        if(!state.current.empty())SetDlgItemTextW(window,IDC_BROWSER_HELP,L"Double-click to read. Hold Ctrl or Shift to select up to 100 files.");
+        state.hydrating=false;
+        if(state.reader)state.reader->select(state.current);
+    }
     for(auto id:{IDC_OPEN_FILE,IDC_OPEN_FOLDER,IDC_COPY_PATH}) EnableWindow(GetDlgItem(window,id),!state.current.empty());
     if(state.hydrating&&previous==state.current){updateDownloadAction(window,state);return;}
-    if(!reloadUnchanged&&previous==state.current){updateDownloadAction(window,state);return;}
+    if(!reloadUnchanged&&previous==state.current&&!state.current.empty()){updateDownloadAction(window,state);return;}
     RECT box{}; GetClientRect(GetDlgItem(window,IDC_COVER),&box);
     { std::lock_guard lock(state.worker->mutex);
       ++state.worker->version; state.worker->result.reset(); state.worker->path=state.current;
+      state.worker->pdf=state.reader?state.reader->pdfSession():nullptr;
       state.worker->width=box.right; state.worker->height=box.bottom; state.worker->hydrate=false; state.worker->pending=!state.current.empty(); }
     state.worker->wake.notify_one();
     auto accessible=state.current.empty() ? L"Select a file to preview." : bookInformationText(state.current,{});
@@ -505,7 +630,7 @@ void selectFile(HWND window,Browser& state,bool clearPreview=false,bool reloadUn
     InvalidateRect(GetDlgItem(window,IDC_COVER),nullptr,TRUE); InvalidateRect(GetDlgItem(window,IDC_FILENAME),nullptr,TRUE);
     updateDownloadAction(window,state);
 }
-void applyFilters(HWND window,Browser& state,bool selectFirst=false,bool refreshing=false,bool preservePreview=false) {
+void applyFilters(HWND window,Browser& state,bool selectFirst=false,bool refreshing=false,bool preservePreview=true) {
     std::set<fs::path> selected;
     for(size_t i=0;i<state.files.size();++i) if(SendDlgItemMessageW(window,IDC_FILE_LIST,LB_GETSEL,i,0)>0) selected.insert(state.files[i]);
     auto previous=state.current; state.files.clear();
@@ -673,17 +798,20 @@ void populateFolder(HWND window,Browser& state,const fs::path& folder,bool refre
     state.modified.clear();
     for(const auto& file:state.allFiles) {
         WIN32_FILE_ATTRIBUTE_DATA attributes{};
-        if(GetFileAttributesExW(file.c_str(),GetFileExInfoStandard,&attributes)) state.modified[file]=(static_cast<unsigned long long>(attributes.ftLastWriteTime.dwHighDateTime)<<32)|attributes.ftLastWriteTime.dwLowDateTime;
+        if(GetFileAttributesExW(file.c_str(),GetFileExInfoStandard,&attributes)) {
+            state.sizes[file]=(ULONGLONG(attributes.nFileSizeHigh)<<32)|attributes.nFileSizeLow;
+            state.modified[file]=(static_cast<unsigned long long>(attributes.ftLastWriteTime.dwHighDateTime)<<32)|attributes.ftLastWriteTime.dwLowDateTime;
+        }
     }
-    for(const auto& file:state.allFiles) { std::error_code sizeError; auto size=fs::file_size(file,sizeError); if(!sizeError) state.sizes[file]=size; }
     for(const auto& format:FileFormats) if(!state.icons.contains(format.extension)) {
         state.icons[format.extension]=loadFileTypeIcon(std::wstring(L"file")+format.extension);
     }
     SetDlgItemTextW(window,IDC_FOLDER_PATH,folder.c_str());
-    if(refreshing && state.reader && state.sizes.contains(state.current) && state.modified.contains(state.current) && (state.sizes.at(state.current)!=previousSize || state.modified.at(state.current)!=previousModified)) {
+    if(state.reader && state.sizes.contains(state.current) && state.modified.contains(state.current) && (state.sizes.at(state.current)!=previousSize || state.modified.at(state.current)!=previousModified)) {
         state.reader->select(state.current);
     }
-    applyFilters(window,state,!refreshing,refreshing);
+    {std::lock_guard lock(state.worker->mutex);++state.worker->folderGeneration;}
+    applyFilters(window,state,!refreshing,refreshing,false);
     auto thumbnails=state.thumbnails;
     std::thread([thumbnails,window] {
         auto com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -914,13 +1042,20 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
             SendDlgItemMessageW(window,IDC_SEARCH,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Search files..."));
             for(auto name:{L"Name (A-Z)",L"Name (Z-A)",L"Modified (newest)",L"Modified (oldest)"}) SendDlgItemMessageW(window,IDC_SORT,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(name));
             SendDlgItemMessageW(window,IDC_SORT,CB_SETCURSEL,0,0);
+            restoreBrowserLayout(window,*state);
             applyFilters(window,*state);
             auto worker=state->worker;
             std::thread([worker,window] {
                 auto com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+                std::deque<CachedPreview> cache;
+                ULONGLONG used=0;
+                size_t folder=0;
+                constexpr ULONGLONG budget=32ull*1024*1024;
                 for(;;) {
                     std::unique_lock lock(worker->mutex); worker->wake.wait(lock,[&]{return worker->stop||worker->pending;});
                     if(worker->stop) break;
+                    if(folder!=worker->folderGeneration){folder=worker->folderGeneration;cache.clear();used=0;}
+                    auto pdf=worker->pdf;
                     auto path=worker->path; auto version=worker->version; int width=worker->width,height=worker->height; bool hydrate=worker->hydrate; worker->pending=false; worker->hydrate=false; lock.unlock();
                     auto result=std::make_shared<Preview>();
                     result->downloadRequested=hydrate;
@@ -930,7 +1065,47 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
                         if(!format || !std::string(format->mime).starts_with("image/")) {
                             width=(std::min)(width,2048); height=(std::min)(height,2048);
                         }
-                        result->cover=loadCover(path,width,height); result->details=loadBookDetails(path);
+                        WIN32_FILE_ATTRIBUTE_DATA attrs{};
+                        const bool cacheable=!hydrate&&GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&attrs);
+                        const auto size=(ULONGLONG(attrs.nFileSizeHigh)<<32)|attrs.nFileSizeLow;
+                        const auto stamp=(ULONGLONG(attrs.ftLastWriteTime.dwHighDateTime)<<32)|attrs.ftLastWriteTime.dwLowDateTime;
+                        auto hit=std::find_if(cache.begin(),cache.end(),[&](const auto& entry){
+                            return cacheable&&entry.path==path&&entry.size==size&&entry.stamp==stamp;
+                        });
+                        if(hit!=cache.end()&&hit->preview->cover&&hit->width==width&&hit->height==height){
+                            result=hit->preview;
+                            std::rotate(hit,hit+1,cache.end());
+                        }else{
+                            if(!currentWorkerRequest(worker,version))continue;
+                            unsigned pages=0;
+                            auto bitmap=pdf?loadPdfPage(path,0,width,height,pdf.get(),&pages):loadCover(path,width,height);
+                            if(bitmap)result->cover.reset(bitmap,[](HBITMAP image){DeleteObject(image);});
+                            if(hit!=cache.end())result->details=hit->preview->details;
+                            else {
+                                // Publish an immutable snapshot before shell property lookup.
+                                if(bitmap&&!hydrate){
+                                    result->details.pages=pages;
+                                    std::lock_guard guard(worker->mutex);
+                                    if(worker->stop||worker->version!=version)continue;
+                                    worker->result=std::make_shared<Preview>(*result);
+                                    PostMessageW(window,PreviewReady,version,0);
+                                }
+                                if(!currentWorkerRequest(worker,version))continue;
+                                result->details=loadBookDetails(path,pages);
+                            }
+                            BITMAP info{};
+                            if(cacheable&&((!bitmap&&!pdf)||(bitmap&&GetObjectW(bitmap,sizeof(info),&info)))){
+                                const auto bytes=ULONGLONG(info.bmWidthBytes)*info.bmHeight;
+                                if(bytes<=budget){
+                                    if(hit!=cache.end()){used-=hit->bytes;cache.erase(hit);}
+                                    while(!cache.empty()&&(used+bytes>budget||cache.size()>=32)){
+                                        used-=cache.front().bytes;cache.pop_front();
+                                    }
+                                    cache.push_back({path,width,height,stamp,size,bytes,result});
+                                    used+=bytes;
+                                }
+                            }
+                        }
                     }
                     lock.lock(); if(!worker->stop && worker->version==version) {
                         // Selection changes clear result; a same-selection resize
@@ -976,6 +1151,22 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
             showBrowserMenu(window,*state);return TRUE;
         }
         if(message==DialogShortcut&&wp==VK_F11&&state->reader&&state->reader->canFullscreen()){toggleFullscreen(window,*state);SetWindowLongPtrW(window,DWLP_MSGRESULT,TRUE);return TRUE;}
+        if(message==WM_COMMAND&&(LOWORD(wp)==IDC_READ_BOOK||
+            (LOWORD(wp)==IDC_FILE_LIST&&HIWORD(wp)==LBN_DBLCLK))){
+            if(state->current.empty()||state->hydrating||needsDownload(*state,state->current)||state->fullscreen)return TRUE;
+            auto& reader=*state->reader;
+            if(reader.reading()){SetFocus(reader.window());return TRUE;}
+            const auto type=fileFormat(state->current.extension().wstring());
+            if(reader.pdfSession()||(type&&std::string_view(type->mime).starts_with("image/"))){
+                if(reader.canFullscreen())reader.openFullscreen();
+                else {
+                    std::lock_guard guard(state->worker->mutex);
+                    state->readPending=!state->worker->result||state->worker->result->cover!=nullptr;
+                    if(!state->readPending)SetDlgItemTextW(window,IDC_BROWSER_HELP,L"Preview unavailable. Use Open with default app.");
+                }
+            }else reader.navigate(1);
+            return TRUE;
+        }
         if(message==WM_COMMAND&&LOWORD(wp)==IDC_FULLSCREEN_READER&&state->reader){state->reader->openFullscreen();return TRUE;}
         if(message==WM_COMMAND&&LOWORD(wp)==IDC_DOWNLOAD_VIEW&&!state->current.empty()&&needsDownload(*state,state->current)){
             RECT box{};GetClientRect(GetDlgItem(window,IDC_COVER),&box);
@@ -984,6 +1175,7 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
             state->worker->wake.notify_one();updateDownloadAction(window,*state);return TRUE;
         }
         if(message==WM_DESTROY){
+            saveBrowserLayout(window,*state);
             if(activeBrowser==window)activeBrowser=nullptr;
             if(state->menu){auto menu=state->menu;state->menu=nullptr;DestroyWindow(menu);}
             { std::lock_guard lock(state->scanWorker->mutex); state->scanWorker->stop=true; ++state->scanWorker->generation; state->scanWorker->window=nullptr; state->scanWorker->updates.clear(); }
@@ -994,7 +1186,8 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
         if(message==WM_COMMAND&&LOWORD(wp)==IDCANCEL&&state->fullscreen){toggleFullscreen(window,*state);return TRUE;}
         if(message==WM_SIZE&&state->fullscreen&&state->reader){RECT r{};GetClientRect(window,&r);SetWindowPos(GetDlgItem(window,IDC_COVER),nullptr,0,0,r.right,r.bottom,SWP_NOZORDER|SWP_NOACTIVATE);state->reader->resize();return TRUE;}
         if(message==WM_SIZE){
-            if(state->draggingDivider && !IsZoomed(window) && GetCapture()==GetDlgItem(window,IDC_PANEL_DIVIDER))ReleaseCapture();
+            if(wp!=SIZE_MINIMIZED)state->maximized=wp==SIZE_MAXIMIZED;
+            if(state->draggingDivider && !availableDividerWidth(window,*state) && GetCapture()==GetDlgItem(window,IDC_PANEL_DIVIDER))ReleaseCapture();
             layoutBrowser(window,*state);
             InvalidateRect(GetDlgItem(window,IDC_PANEL_DIVIDER),nullptr,TRUE);
             if(!state->resizing)resizePreview(window,*state);
@@ -1018,7 +1211,7 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
                 if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT && draw->nmcd.dwItemSpec<state->files.size()) {
                     const auto& path=state->files[draw->nmcd.dwItemSpec];
                     { std::lock_guard lock(state->thumbnails->mutex);
-                      if(!state->thumbnails->images.contains(path) && state->thumbnails->pending.insert(path).second) state->thumbnails->requests.push_back(path); }
+                      if(!state->renderedTiles.contains(path)&&!state->thumbnails->images.contains(path) && state->thumbnails->pending.insert(path).second) state->thumbnails->requests.push_back(path); }
                     state->thumbnails->wake.notify_one();
                     if(hotItem(header->hwndFrom)==static_cast<int>(draw->nmcd.dwItemSpec)) {
                         draw->nmcd.uItemState|=CDIS_HOT;
@@ -1036,7 +1229,12 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
                     }
                 }
             }
+            if(header->code==NM_DBLCLK&&reinterpret_cast<NMITEMACTIVATE*>(lp)->iItem>=0){
+                PostMessageW(window,WM_COMMAND,IDC_READ_BOOK,0);return TRUE;
+            }
             if(header->code==LVN_ITEMCHANGED && !state->rebuilding) {
+                auto changed=reinterpret_cast<NMLISTVIEW*>(lp);
+                if(!(changed->uChanged&LVIF_STATE)||!((changed->uOldState^changed->uNewState)&(LVIS_SELECTED|LVIS_FOCUSED)))return FALSE;
                 if(!state->gridSelectionPending){state->gridSelectionPending=true;PostMessageW(window,GridSelectionChanged,0,0);}
                 return TRUE;
             }
@@ -1051,9 +1249,12 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
             if(focus>=0)SendDlgItemMessageW(window,IDC_FILE_LIST,LB_SETCARETINDEX,focus,FALSE);
             selectFile(window,*state);return TRUE;
         }
-        if(message==ThumbnailsReady) { if(state->tiles) SetTimer(window,3,150,nullptr); return TRUE; }
+        if(message==ThumbnailsReady) {
+            if(state->tiles&&!state->tileRefreshPending)state->tileRefreshPending=SetTimer(window,3,80,nullptr)!=0;
+            return TRUE;
+        }
         if(message==SubfolderScanReady) { applySubfolderScanUpdates(window,*state); return TRUE; }
-        if(message==WM_TIMER && wp==3) { KillTimer(window,3); rebuildGrid(window,*state); return TRUE; }
+        if(message==WM_TIMER && wp==3) { KillTimer(window,3); state->tileRefreshPending=false; refreshTiles(window,*state); return TRUE; }
         if(message==WM_TIMER && wp==4) { InvalidateRect(GetDlgItem(window,IDC_DOWNLOAD_VIEW),nullptr,FALSE); return TRUE; }
         if(message==WM_DPICHANGED) { if(state->fullscreen){MONITORINFO monitor{sizeof(monitor)};GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor);SetWindowPos(window,nullptr,monitor.rcMonitor.left,monitor.rcMonitor.top,monitor.rcMonitor.right-monitor.rcMonitor.left,monitor.rcMonitor.bottom-monitor.rcMonitor.top,SWP_NOZORDER|SWP_NOACTIVATE);}else{layoutBrowser(window,*state);sizeRows(window);styleBrowser(window);rebuildGrid(window,*state);if(!state->resizing)resizePreview(window,*state);}if(state->reader)state->reader->resize();return TRUE; }
         if(message==WM_COMMAND && LOWORD(wp)==IDC_CLEAR_SEARCH) { SetFocus(GetDlgItem(window,IDC_SEARCH));SetDlgItemTextW(window,IDC_SEARCH,L"");return TRUE; }
@@ -1119,10 +1320,15 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
             if(preview) SetDlgItemTextW(window,IDC_FILENAME,bookInformationText(state->current,preview->details).c_str());
             if(preview&&state->reader)state->reader->previewReady(preview->details.pages,preview->cover!=nullptr);
             if(state->reader)state->reader->imageLoaded(static_cast<uint64_t>(wp));
-            if(preview&&preview->downloaded){std::lock_guard lock(state->thumbnails->mutex);if(auto found=state->thumbnails->images.find(state->current);found!=state->thumbnails->images.end()){if(found->second)DeleteObject(found->second);state->thumbnails->images.erase(found);}state->thumbnails->pending.erase(state->current);InvalidateRect(GetDlgItem(window,IDC_FILE_GRID),nullptr,FALSE);}
+            if(preview&&preview->downloaded){state->renderedTiles.erase(state->current);std::lock_guard lock(state->thumbnails->mutex);if(auto found=state->thumbnails->images.find(state->current);found!=state->thumbnails->images.end()){if(found->second)DeleteObject(found->second);state->thumbnails->images.erase(found);}state->thumbnails->pending.erase(state->current);InvalidateRect(GetDlgItem(window,IDC_FILE_GRID),nullptr,FALSE);}
             updateDownloadAction(window,*state);
             InvalidateRect(GetDlgItem(window,IDC_COVER),nullptr,TRUE); InvalidateRect(GetDlgItem(window,IDC_FILENAME),nullptr,TRUE);
             if(!state->resizing && !state->fullscreen)resizePreview(window,*state);
+            if(state->readPending){
+                state->readPending=false;
+                if(state->reader->canFullscreen())SendMessageW(window,WM_COMMAND,IDC_READ_BOOK,0);
+                else SetDlgItemTextW(window,IDC_BROWSER_HELP,L"Preview unavailable. Use Open with default app.");
+            }
             if(downloadFailed)themedMessageBox(window,L"OneDrive could not download this file. Check your connection and try again.",L"Voltura Books",MB_OK|MB_ICONERROR);
             return TRUE;
         }
@@ -1131,7 +1337,7 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
             auto draw=reinterpret_cast<DRAWITEMSTRUCT*>(lp); FillRect(draw->hDC,&draw->rcItem,panelBackground(window));
             if(state->current.empty()) return TRUE;
             std::shared_ptr<Preview> preview; { std::lock_guard lock(state->worker->mutex); preview=state->worker->result; }
-            if(wp==IDC_COVER) drawBookCover(draw->hDC,draw->rcItem,preview ? preview->cover : nullptr,state->current.extension().wstring());
+            if(wp==IDC_COVER) drawBookCover(draw->hDC,draw->rcItem,preview ? preview->cover.get() : nullptr,state->current.extension().wstring());
             else {
                 SendMessageW(window,WM_CTLCOLORSTATIC,reinterpret_cast<WPARAM>(draw->hDC),reinterpret_cast<LPARAM>(draw->hwndItem));
                 auto format=fileFormat(state->current.extension().wstring());
@@ -1141,6 +1347,7 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
             return TRUE;
         }
         if(message==WM_COMMAND && LOWORD(wp)==IDOK) {
+            if(state->fullscreen)return TRUE;
             int count=static_cast<int>(SendDlgItemMessageW(window,IDC_FILE_LIST,LB_GETSELCOUNT,0,0));
             if(count<=0) return TRUE;
             count=(std::min)(count,MaximumSelection);
@@ -1159,6 +1366,8 @@ bool navigateBrowseBooks(const fs::path& folder) {
 std::vector<fs::path> browseBooks(HWND owner,const fs::path& initialFolder,bool previewOnly,bool rememberInitialFolder,BrowserMenuActions menuActions) {
     INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_LISTVIEW_CLASSES}; InitCommonControlsEx(&controls);
     Browser state; state.initialFolder=initialFolder; state.previewOnly=previewOnly; state.rememberInitialFolder=rememberInitialFolder;state.menuActions=menuActions;
+    // Standalone previews without application actions do not alter user preferences.
+    if(menuActions.settings)state.layoutFile=localData()/L"browser.ini";
     if(state.initialFolder.empty()) state.initialFolder=defaultBrowseFolder();
     if(state.initialFolder.empty()) state.initialFolder=pickFolder(owner);
     if(state.initialFolder.empty()) return {};

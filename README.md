@@ -48,18 +48,17 @@ fullscreen previews do not send emails, regardless of this checkbox.
 Choose **Browse folder…** to explore supported files, preview covers and details, and select one or several to send. Use the refresh icon or **F5** to reload files added, removed, or changed while browsing. Search by filename, sort by name or modified date, and see a larger preview beside the book details, including Created and Modified dates from file properties. You can also open a file in its usual app, show its folder, or copy its path. Switch between the file list and cover thumbnails. **All types** shows everything; choose one or more type buttons to narrow the list. Only types present in the folder appear, with pictures grouped under **Images**. Hold Ctrl or Shift to select several files.
 All routes open the same sending window with the cover and duplicate reminder.
 
-To read a PDF or EPUB in **Browse books**, hover near the preview's right edge and
-choose the next-page arrow. PDFs continue from the first-page preview; EPUBs open
-in reading order with their packaged styling and images. Hover the left or right
-edge to turn pages, or use the Left/Right keys while the reader has focus.
+Resize or maximize **Browse books** and drag the divider between the list and the preview when there is extra width. The window remembers its position, size, maximized state and divider setting. Recent previews stay in a bounded memory cache until you refresh, change folders or close the window.
+
+Double-click a file or press **Enter** in the list or tiles to read it. PDFs and images open in full screen. For EPUB, Word, RTF, TXT and HTML, **Read** opens the document in the preview. To read a PDF inline, use the right edge arrow to advance from the first page. Hover near the left or right edge to turn pages, or use the Left/Right keys while the reader has focus.
 A single-page, image-only EPUB opening that repeats the displayed cover resource
 is skipped; distinct or ambiguous opening sections are kept.
 The fullscreen control appears near the top-right on the cover and while reading.
-The details panel also has a **Read in full screen** button. **F11** toggles
+The details panel also has a **Full screen** button. **F11** toggles
 fullscreen and **Esc** returns to Browse books without closing it. Your current
 location is retained when changing view size, but is not saved between books.
 Image previews (JPEG, PNG, GIF, and BMP) also support fullscreen through the
-**View in full screen** button, the corner icon, or **F11**, without page arrows.
+**Full screen** button, the corner icon, or **F11**, without page arrows.
 TXT files open in a native read-only, word-wrapped reader. Scroll normally or use
 the edge arrows to move by a screenful; left at the beginning returns to the cover.
 UTF-8, BOM-marked UTF-16, and Windows-1252 text are supported. Text is loaded in

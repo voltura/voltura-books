@@ -137,6 +137,15 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
     HBITMAP bitmap=nullptr;
     int renderedWidth=0,renderedHeight=0;
     std::shared_ptr<EpubResources> resources;
+    std::shared_ptr<PdfSession> pdfSession;
+    bool epubHostReady=false;
+    void openPreparedEpub(){
+        if(!epubHostReady||!resources||!web||!opening)return;
+        epubHostReady=false;
+        auto open=L"open:https://book.invalid/"+encodedPath(resources->package);
+        if(previewHasCover&&!resources->coverImage.empty())open+=L"\nhttps://book.invalid/"+encodedPath(resources->coverImage);
+        if(FAILED(web->PostWebMessageAsString(open.c_str())))failure();
+    }
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> web;
@@ -150,6 +159,8 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         ~Result(){if(bitmap)DeleteObject(bitmap);}
     };
     struct Work {
+        std::shared_ptr<PdfSession> pdfSession;
+        unsigned pages=0;
         std::mutex mutex; std::condition_variable wake;
         bool stop=false,pending=false,release=false,convert=false,epub=false,plainText=false,rtf=false,extract=false,extractRtf=false,back=false;
         int dpi=96;
@@ -186,7 +197,7 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         if(msg==WM_MOUSEMOVE){self->hover(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,window,0};TrackMouseEvent(&track);return 0;}
         if(msg==WM_MOUSELEAVE){self->pointerInHost=false;self->hover(-1,-1);return 0;}
         if(msg==WM_LBUTTONDOWN){SetFocus(window);return 0;}
-        if(msg==WM_GETDLGCODE)return DLGC_WANTARROWS|DLGC_WANTCHARS|DLGC_WANTTAB;
+        if(msg==WM_GETDLGCODE)return DLGC_WANTARROWS|DLGC_WANTCHARS|DLGC_WANTTAB|(wp==VK_RETURN?DLGC_WANTMESSAGE:0);
         if(msg==WM_KEYDOWN){if(self->key(static_cast<UINT>(wp)))return 0;}
         if(msg==WM_COMMAND){int id=LOWORD(wp);if(id==IDC_READER_PREVIOUS)self->navigate(-1);if(id==IDC_READER_NEXT)self->navigate(1);if(id==IDC_READER_FULLSCREEN&&self->can(2))self->toggle();return 0;}
         return DefWindowProcW(window,msg,wp,lp);
@@ -196,7 +207,7 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         if(msg==WM_MOUSEMOVE){self->hover(GET_X_LPARAM(lp),GET_Y_LPARAM(lp));TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,window,0};TrackMouseEvent(&track);}
         if(msg==WM_MOUSELEAVE){self->pointerInHost=false;self->hover(-1,-1);}
         if(msg==WM_LBUTTONDOWN)SetFocus(window);
-        if(msg==WM_GETDLGCODE)return DLGC_WANTARROWS|DLGC_WANTCHARS|DLGC_WANTTAB;
+        if(msg==WM_GETDLGCODE)return DLGC_WANTARROWS|DLGC_WANTCHARS|DLGC_WANTTAB|(wp==VK_RETURN?DLGC_WANTMESSAGE:0);
         if(msg==WM_KEYDOWN&&self->key(static_cast<UINT>(wp)))return 0;
         return DefSubclassProc(window,msg,wp,lp);
     }
@@ -214,7 +225,7 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
     }
     static LRESULT CALLBACK textProc(HWND window,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
         auto self=reinterpret_cast<Impl*>(data);
-        if(msg==WM_GETDLGCODE)return DLGC_WANTARROWS|DLGC_WANTCHARS|DLGC_WANTTAB;
+        if(msg==WM_GETDLGCODE)return DLGC_WANTARROWS|DLGC_WANTCHARS|DLGC_WANTTAB|(wp==VK_RETURN?DLGC_WANTMESSAGE:0);
         if(msg==WM_KEYDOWN&&self->key(static_cast<UINT>(wp)))return 0;
         if(msg==WM_MOUSEMOVE){POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};MapWindowPoints(window,self->host,&p,1);self->hover(p.x,p.y);TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,window,0};TrackMouseEvent(&track);}
         if(msg==WM_MOUSELEAVE){self->pointerInHost=false;self->hover(-1,-1);}
@@ -277,8 +288,11 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         std::thread([job]{
             auto com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
             RtfReader richReader;
+            std::shared_ptr<Result> ahead;
+            int aheadWidth=0,aheadHeight=0;
             for(;;){
-                std::unique_lock lock(job->mutex);job->wake.wait(lock,[&]{return job->stop||job->pending||job->release;});if(job->stop)break;if(job->release){richReader.close();job->release=false;}if(!job->pending)continue;
+                std::unique_lock lock(job->mutex);job->wake.wait(lock,[&]{return job->stop||job->pending||job->release;});if(job->stop)break;if(job->release){ahead.reset();richReader.close();job->release=false;}if(!job->pending)continue;
+                auto session=job->pdfSession;auto count=job->pages;
                 auto path=job->path;auto version=job->version;auto page=job->page;int width=job->width,height=job->height,dpi=job->dpi;bool convert=job->convert;auto converted=job->converted;bool epub=job->epub,plainText=job->plainText,rtf=job->rtf,extract=job->extract,extractRtf=job->extractRtf,back=job->back;auto chunk=job->chunk;auto encoding=job->encoding;auto extracted=job->extracted;job->pending=false;lock.unlock();
                 auto cancelled=[&]{std::lock_guard guard(job->mutex);return job->stop||job->version!=version;};
                 if(!rtf)richReader.close();
@@ -288,18 +302,39 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
                 if(convert){}
                 else if(plainText&&(!extract||extracted))result->text=loadReaderTextChunk(extracted?extracted->path:path,chunk,cancelled,encoding);
                 else if(rtf)result->bitmap=richReader.render(path,{width,height,dpi,static_cast<int>(page),back?1:0},result->rich,cancelled);
-                else if(SUCCEEDED(com)){if(epub)result->resources=loadEpubResources(path);else result->bitmap=loadPdfPage(path,page,width,height);}
-                lock.lock();if(!job->stop&&job->version==version){job->result=result;PostMessageW(job->host,Loaded,0,0);}
+                else if(SUCCEEDED(com)){
+                    if(epub)result->resources=loadEpubResources(path,cancelled);
+                    else if(ahead&&ahead->page==page&&aheadWidth==width&&aheadHeight==height){
+                        result=std::move(ahead);
+                        result->version=version;
+                    }else result->bitmap=loadPdfPage(path,page,width,height,session.get());
+                }
+                ahead.reset();
+                const bool prepare=session&&result->bitmap&&page+1<count&&
+                    width>0&&height>0&&static_cast<uint64_t>(width)*height<=4*1024*1024;
+                lock.lock();
+                if(job->stop||job->version!=version)continue;
+                job->result=result;
+                PostMessageW(job->host,Loaded,0,0);
+                lock.unlock();
+                // Only one speculative page, capped at 16 MiB. A matching request
+                // arriving during the render consumes it on the next iteration.
+                if(prepare&&!cancelled()){
+                    auto next=std::make_shared<Result>();
+                    next->page=page+1;
+                    next->bitmap=loadPdfPage(path,next->page,width,height,session.get());
+                    if(next->bitmap){ahead=std::move(next);aheadWidth=width;aheadHeight=height;}
+                }
             }
             if(SUCCEEDED(com))CoUninitialize();
         }).detach();
         resize();
     }
-    void closeWeb(){KillTimer(host,2);KillTimer(host,4);KillTimer(host,5);KillTimer(host,6);++webGeneration;if(controller)controller->Close();web.Reset();controller.Reset();environment.Reset();webProcess.close();if(!htmlProfile.empty()){auto folder=std::move(htmlProfile);htmlProfile.clear();cleanupReaderProfile(folder);}}
-    void stop(){endLoading();status.close();closeWeb();converted.reset();{std::lock_guard lock(work->mutex);work->stop=true;work->host=nullptr;work->result.reset();work->extracted.reset();work->converted.reset();}work->wake.notify_one();RemoveWindowSubclass(cover,coverProc,71);DestroyWindow(tooltip);DestroyWindow(fullscreenNotice);for(auto button:buttons)DestroyWindow(button);DestroyWindow(host);DeleteObject(textFont);host=nullptr;}
+    void closeWeb(){epubHostReady=false;KillTimer(host,2);KillTimer(host,4);KillTimer(host,5);KillTimer(host,6);++webGeneration;if(controller)controller->Close();web.Reset();controller.Reset();environment.Reset();webProcess.close();if(!htmlProfile.empty()){auto folder=std::move(htmlProfile);htmlProfile.clear();cleanupReaderProfile(folder);}}
+    void stop(){endLoading();status.close();closeWeb();converted.reset();{std::lock_guard lock(work->mutex);work->stop=true;work->pdfSession.reset();work->host=nullptr;work->result.reset();work->extracted.reset();work->converted.reset();}work->wake.notify_one();RemoveWindowSubclass(cover,coverProc,71);DestroyWindow(tooltip);DestroyWindow(fullscreenNotice);for(auto button:buttons)DestroyWindow(button);DestroyWindow(host);DeleteObject(textFont);host=nullptr;}
     void request(unsigned target,bool archive=false,bool extract=false,bool view=false) {
         RECT r{};GetClientRect(host,&r);beginLoading(!active?ReaderOperation::Opening:view?ReaderOperation::View:ReaderOperation::Page);
-        {std::lock_guard lock(work->mutex);work->version=++generation;work->path=readerPath();work->converted=converted;work->convert=doc&&!converted&&!extract;work->page=target;work->width=r.right;work->height=r.bottom;work->epub=archive;work->plainText=plainText;work->rtf=rtf;work->back=rtfBack;work->dpi=GetDpiForWindow(dialog);work->chunk=textIndex;work->encoding=textEncoding;work->extract=extract;work->extractRtf=fileFormat(path.extension().wstring())==&FileFormats[2];work->extracted=extracted;work->pending=true;work->result.reset();}
+        {std::lock_guard lock(work->mutex);work->version=++generation;work->pdfSession=pdfSession;work->pages=pages;work->path=readerPath();work->converted=converted;work->convert=doc&&!converted&&!extract;work->page=target;work->width=r.right;work->height=r.bottom;work->epub=archive;work->plainText=plainText;work->rtf=rtf;work->back=rtfBack;work->dpi=GetDpiForWindow(dialog);work->chunk=textIndex;work->encoding=textEncoding;work->extract=extract;work->extractRtf=fileFormat(path.extension().wstring())==&FileFormats[2];work->extracted=extracted;work->pending=true;work->result.reset();}
         work->wake.notify_one();refreshHover();
     }
     void select(const std::filesystem::path& next) {
@@ -307,13 +342,14 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         previewHasCover=false;
         SetWindowTextW(textView,L"");extracted.reset();textIndex=0;textEncoding=0;textLast=true;textBottom=false;rtfAnchor=rtfNext=0;rtfBack=false;opening=false;
         endLoading();closeWeb();converted.reset();imageRequest=0;path=next;active=false;available=false;loading=false;failed=false;page=pages=0;atStart=atEnd=true;resources.reset();
-        {std::lock_guard lock(work->mutex);work->version=++generation;work->pending=false;work->rtf=false;work->release=true;work->extracted.reset();work->converted.reset();work->result.reset();}work->wake.notify_one();
+        {std::lock_guard lock(work->mutex);work->version=++generation;work->pending=false;work->rtf=false;work->release=true;work->pdfSession.reset();work->extracted.reset();work->converted.reset();work->result.reset();}work->wake.notify_one();
         if(bitmap){DeleteObject(bitmap);bitmap=nullptr;}
         renderedWidth=renderedHeight=0;
         auto ext=path.extension().wstring();std::transform(ext.begin(),ext.end(),ext.begin(),towlower);epub=ext==L".epub";pdf=ext==L".pdf";
+        pdfSession=pdf?newPdfSession():nullptr;
         auto format=fileFormat(ext);image=format&&std::string(format->mime).starts_with("image/");
         plainText=ext==L".txt";rtf=ext==L".rtf";html=ext==L".html"||ext==L".htm";doc=ext==L".doc";docx=ext==L".docx"||doc;
-        SetDlgItemTextW(dialog,IDC_FULLSCREEN_READER,image?L"View in full screen":L"Read in full screen");
+        SetDlgItemTextW(dialog,IDC_READ_BOOK,image?L"View":L"Read");
         available=epub||plainText||rtf||html||docx;show();
     }
     void focusContent(HWND target){if(IsWindowVisible(dialog)&&!IsIconic(dialog))SetFocus(target);}
@@ -342,6 +378,7 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
     void hover(int x,int y) {
         if(x>=0&&y>=0){lastHoverX=x;lastHoverY=y;pointerInHost=true;hoverSuppressed=false;}
         EnableWindow(GetDlgItem(dialog,IDC_FULLSCREEN_READER),can(2));
+        EnableWindow(GetDlgItem(dialog,IDC_READ_BOOK),!loading&&!path.empty()&&(active||available||pdf||imageReady)&&!failed);
         RECT r{};GetClientRect(host,&r);int edge=edgeWidth(),top=MulDiv(40,GetDpiForWindow(dialog),96);
         bool dark=usesDarkTheme(dialog);
         SendMessageW(tooltip,TTM_SETTIPBKCOLOR,dark?RGB(48,48,48):RGB(244,244,244),0);
@@ -418,7 +455,7 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
             else if(direction<0&&atStart){active=false;KillTimer(host,5);{std::lock_guard lock(work->mutex);work->rtf=false;work->release=true;}work->wake.notify_one();if(bitmap){DeleteObject(bitmap);bitmap=nullptr;}show();SetFocus(cover);}
             else {rtfBack=direction<0;request(direction>0?rtfNext:rtfAnchor);}
         }else if(epub||html||docx){
-            if(!active){opening=true;beginLoading(ReaderOperation::Opening);if(doc&&!converted)request(0);else if(epub&&!resources)request(0,true);else startWeb();}
+            if(!active){opening=true;beginLoading(ReaderOperation::Opening);if(doc&&!converted)request(0);else {if(epub&&!resources)request(0,true);startWeb();}}
             else if(direction<0&&atStart){active=false;endLoading();closeWeb();converted.reset();resources.reset();show();SetFocus(cover);}
             else if(web){controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);webOperation(direction>0?L"next":L"previous");}
         }else{
@@ -433,7 +470,7 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         if(!epub)endLoading();
         if(plainText){if(result->text){if(result->extracted)extracted=std::move(result->extracted);SetWindowTextW(textView,result->text->text.c_str());textIndex=result->text->index;textEncoding=result->text->encoding;textLast=result->text->last;available=true;active=true;opening=false;show();if(textBottom){SendMessageW(textView,EM_LINESCROLL,0,INT_MAX/2);textBottom=false;}textState();focusContent(textView);}else failure();}
         else if(rtf){if(result->bitmap){if(bitmap)DeleteObject(bitmap);bitmap=result->bitmap;result->bitmap=nullptr;SetTimer(host,5,1000,nullptr);rtfAnchor=result->rich.anchor;rtfNext=result->rich.next;atStart=rtfAnchor==0;atEnd=rtfNext>=result->rich.length;active=true;opening=false;RECT r{};GetClientRect(host,&r);renderedWidth=r.right;renderedHeight=r.bottom;show();focusContent(host);InvalidateRect(host,nullptr,TRUE);}else formattedFailure();}
-        else if(epub){resources=result->resources;available=resources!=nullptr;if(available&&opening)startWeb();else if(!available)failure();}
+        else if(epub){resources=result->resources;available=resources!=nullptr;if(available&&opening)openPreparedEpub();else if(!available)failure();}
         else if(result->bitmap){if(bitmap)DeleteObject(bitmap);bitmap=result->bitmap;result->bitmap=nullptr;page=result->page;atEnd=page+1>=pages;active=page>0;RECT r{};GetClientRect(host,&r);renderedWidth=r.right;renderedHeight=r.bottom;show();focusContent(host);InvalidateRect(host,nullptr,TRUE);}
         else failure();
         refreshHover();
@@ -454,7 +491,7 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         if(bitmap){DeleteObject(bitmap);bitmap=nullptr;}active=false;loading=false;if(isFull)toggle();show();
         int choice=0;
         if(fallbackChoice)choice=fallbackChoice();else choice=static_cast<int>(DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDD_FORMATTED_FAILURE),dialog,formattedFailureProc,0));
-        if(choice==IDC_READ_AS_TEXT){plainText=true;rtf=false;html=false;docx=false;textIndex=0;textEncoding=0;opening=true;SetWindowTextW(textView,L"");SetDlgItemTextW(dialog,IDC_FULLSCREEN_READER,L"Read text in full screen");request(0,false,true);}
+        if(choice==IDC_READ_AS_TEXT){plainText=true;rtf=false;html=false;docx=false;textIndex=0;textEncoding=0;opening=true;SetWindowTextW(textView,L"");request(0,false,true);}
         else {failure();if(choice==IDC_OPEN_DEFAULT)ShellExecuteW(dialog,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL);}
     }
     bool containWebProcesses(){
@@ -549,7 +586,7 @@ void Reader::Impl::configureWeb() {
         if(message==L"host-ready")self->web->PostWebMessageAsString(usesDarkTheme(self->dialog)?L"theme:dark":L"theme:light");
         if(message==L"host-ready"&&self->docx)self->web->PostWebMessageAsString(L"open-docx");
         else if(message==L"host-ready"&&self->html)self->web->PostWebMessageAsString(L"open-html");
-        else if(message==L"host-ready"&&self->resources){auto open=L"open:https://book.invalid/"+encodedPath(self->resources->package);if(self->previewHasCover&&!self->resources->coverImage.empty())open+=L"\nhttps://book.invalid/"+encodedPath(self->resources->coverImage);self->web->PostWebMessageAsString(open.c_str());}
+        else if(message==L"host-ready"&&self->epub){self->epubHostReady=true;self->openPreparedEpub();}
         else if(message==L"ready"){KillTimer(self->host,2);self->endLoading();self->opening=false;self->active=true;self->show();if(IsWindowVisible(self->dialog)&&!IsIconic(self->dialog))self->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);}
         else if(message.starts_with(L"done:")||message.starts_with(L"failed:")){
             auto split=message.find(L':');wchar_t* end=nullptr;auto id=wcstoull(message.c_str()+split+1,&end,10);
@@ -573,6 +610,7 @@ void Reader::Impl::configureWeb() {
 Reader::Reader(HWND dialog,HWND cover,std::function<void()> toggle):impl(std::make_shared<Impl>()){impl->dialog=dialog;impl->cover=cover;impl->toggle=std::move(toggle);impl->init();}
 Reader::~Reader(){impl->stop();}
 void Reader::select(const std::filesystem::path& path){impl->select(path);}
+std::shared_ptr<PdfSession> Reader::pdfSession()const{return impl->pdfSession;}
 void Reader::previewReady(unsigned pages,bool hasCover){impl->previewHasCover=hasCover;if(impl->pdf&&!impl->failed){impl->pages=hasCover?pages:0;impl->available=hasCover&&pages>1;}if(impl->image)impl->imageReady=hasCover;impl->hover(-1,-1);}
 void Reader::resize(){impl->resize();}
 void Reader::imageLoading(uint64_t request){if(impl->image){impl->imageRequest=request;impl->beginLoading(ReaderOperation::View);}}

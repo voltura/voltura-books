@@ -202,6 +202,7 @@ const wchar_t* actionButtonGlyph(HWND button) {
         case IDC_MENU_ABOUT: return L"\xE946";
         case IDC_MENU_CHECK_UPDATES: return L"\xE72C";
         case IDC_REFRESH: return L"\xE72C";
+        case IDC_READ_BOOK: return L"\xE736";
         case IDC_FULLSCREEN_READER: return L"\xE740";
         case IDC_DOWNLOAD_VIEW: return L"\xE896";
         case IDC_UPDATE_OPEN: return L"\xE896";
@@ -296,7 +297,7 @@ void paintButton(NMCUSTOMDRAW* draw, const Theme& t) {
             }
             const bool primary=(GetDlgItem(GetParent(button),IDC_DROP_ZONE) ? GetDlgCtrlID(button)==IDC_CHOOSE_BOOK : type==BS_DEFPUSHBUTTON) && !disabled;
             const auto id=GetDlgCtrlID(button);
-            fill(draw->hdc,r,GetDlgItem(GetParent(button),IDC_SEARCH) && (id==IDC_OPEN_FILE || id==IDC_OPEN_FOLDER || id==IDC_COPY_PATH || id==IDC_FULLSCREEN_READER || id==IDC_DOWNLOAD_VIEW) ? t.panel : t.surface);
+            fill(draw->hdc,r,GetDlgItem(GetParent(button),IDC_SEARCH) && (id==IDC_OPEN_FILE || id==IDC_OPEN_FOLDER || id==IDC_COPY_PATH || id==IDC_READ_BOOK || id==IDC_FULLSCREEN_READER || id==IDC_DOWNLOAD_VIEW) ? t.panel : t.surface);
             if(auto glyph=actionButtonGlyph(button)) {
                 const auto background=primary ? GetSysColor(COLOR_HIGHLIGHT) : t.dark ? RGB(48,48,48) : GetSysColor(COLOR_BTNFACE);
                 rounded(draw->hdc,r,color(background),color(primary ? background : t.dark ? RGB(78,78,78) : GetSysColor(COLOR_3DSHADOW)),MulDiv(7,GetDpiForWindow(button),96));
@@ -306,7 +307,7 @@ void paintButton(NMCUSTOMDRAW* draw, const Theme& t) {
                 // Centre one shared content column for the browser details actions,
                 // rather than centring each differently sized label independently.
                 LONG columnWidth=size.cx;
-                if(GetDlgItem(GetParent(button),IDC_SEARCH) && (id==IDC_OPEN_FILE || id==IDC_OPEN_FOLDER || id==IDC_COPY_PATH || id==IDC_FULLSCREEN_READER || id==IDC_DOWNLOAD_VIEW)) {
+                if(GetDlgItem(GetParent(button),IDC_SEARCH) && (id==IDC_OPEN_FILE || id==IDC_OPEN_FOLDER || id==IDC_COPY_PATH || id==IDC_DOWNLOAD_VIEW)) {
                     for(auto action:{IDC_FULLSCREEN_READER,IDC_DOWNLOAD_VIEW,IDC_OPEN_FILE,IDC_OPEN_FOLDER,IDC_COPY_PATH}) {
                         auto sibling=GetDlgItem(GetParent(button),action);
                         if(!sibling)continue;

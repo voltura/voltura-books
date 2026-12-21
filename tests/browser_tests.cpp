@@ -220,6 +220,11 @@ static INT_PTR CALLBACK testProc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
     if(message==WM_APP+90) {
         auto state=reinterpret_cast<books::Browser*>(GetWindowLongPtrW(window,DWLP_USER));
         if(state->files.size()!=3) fail(__LINE__);
+        if(mode==1){
+            if(!IsZoomed(window)||!state->maximized||abs(state->dividerExtraWidth-MulDiv(48,state->layoutDpi,96))>1)fail(__LINE__);
+            ShowWindow(window,SW_RESTORE);
+        }
+        if(mode==2&&IsZoomed(window))fail(__LINE__);
         if(mode==0) {
             testBrowserMenu(window,*state);
             auto switched=state->initialFolder/(L"Folder with spaces \u65e5\u672c\u8a9e");
@@ -330,6 +335,12 @@ static INT_PTR CALLBACK testProc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
         if(state->current!=state->files[mode==1 ? 2 : 0]) fail(__LINE__);
         wchar_t label[100]{}; GetDlgItemTextW(window,IDOK,label,100);
         if(std::wstring(label)!=(mode==1 ? L"Send 2 books" : L"Send book")) fail(__LINE__);
+        if(mode==0){
+            state->dividerExtraWidth=MulDiv(48,state->layoutDpi,96);
+            ShowWindow(window,SW_MAXIMIZE);
+            if(!IsZoomed(window))fail(__LINE__);
+            ShowWindow(window,SW_MINIMIZE);
+        }
         PostMessageW(window,WM_COMMAND,mode==2 ? IDCANCEL : IDOK,0); return TRUE;
     }
     auto result=books::proc(window,message,wp,lp);
@@ -358,7 +369,7 @@ int wmain(int argc,wchar_t** argv) {
     auto previousDpi=SetThreadDpiAwarenessContext(dpiContext);
     for(mode=0;mode<3;++mode) {
         books::rememberedByBrowserTest.clear();
-        books::Browser state; state.initialFolder=root; state.rememberInitialFolder=mode==0;state.menuActions={testMenuSettings,testMenuAbout};
+        books::Browser state; state.layoutFile=root/L"browser.ini"; state.initialFolder=root; state.rememberInitialFolder=mode==0;state.menuActions={testMenuSettings,testMenuAbout};
         auto result=DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDD_BROWSER),nullptr,testProc,reinterpret_cast<LPARAM>(&state));
         if(mode==0 && books::rememberedByBrowserTest!=root)fail(__LINE__);
         if(mode==2) { if(result!=IDCANCEL || !state.selected.empty()) fail(__LINE__); }
@@ -385,7 +396,7 @@ int wmain(int argc,wchar_t** argv) {
     }
     UnhookWindowsHookEx(hook);
     // Detached preview work owns its state and does not gate selection/cancellation.
-    for(auto name:{L"A.epub",L"B.pdf",L"C.rtf",L"Ignored.exe"}) { std::error_code error; books::fs::remove(root/name,error); }
+    for(auto name:{L"A.epub",L"B.pdf",L"C.rtf",L"Ignored.exe",L"browser.ini"}) { std::error_code error; books::fs::remove(root/name,error); }
     std::error_code error; books::fs::remove(root,error);
     std::cout<<(failures ? "FAIL" : "PASS")<<": folder filter, navigation, single/multiple selection, refresh, cancel\n";
     CoUninitialize(); return failures ? 1 : 0;
