@@ -6,7 +6,7 @@ html,body,#book{margin:0;width:100%;height:100%;overflow:hidden;background:white
 <script src="/jszip.js"></script><script src="/epub.js"></script><script>
 'use strict';
 let book, rendition, busy=false, locationCfi, anchorCfi, updateAnchor=true;
-let firstReadingIndex=0;
+let firstReadingIndex=0, epubReady=false;
 let htmlFrame, htmlAnchor, htmlOffset=0, readerTheme='light';
 let htmlWidth=0,htmlHeight=0,htmlScrollTop;
 const scrollbarStyles=new WeakMap();
@@ -191,6 +191,7 @@ async function openBook(url,coverUrl) {
     while(rendition.settings.width!==innerWidth||rendition.settings.height!==innerHeight){
       await resizeReader();await contentReady(rendition.getContents().map(content=>content.document));
     }
+    epubReady=true;
     send('ready');
   } catch(error) { fail(); }
 }
@@ -219,6 +220,21 @@ async function resizeReader() {
   if(htmlFrame)restoreHtml();
   else if(rendition){rendition.resize(innerWidth,innerHeight,anchorCfi);await rendition.display(anchorCfi);}
 }
+// WebView2 can deliver the actual viewport change even after the native
+// resize operation has painted. Serialize a correction with page turns and
+// skip it if a newer native operation has already laid out this viewport.
+let viewportPending=false;
+window.addEventListener('resize',()=>{
+  if(!epubReady||viewportPending)return;
+  viewportPending=true;
+  operations=operations.then(async()=>{
+    viewportPending=false;
+    if(!innerWidth||!innerHeight||!rendition||
+       (rendition.settings.width===innerWidth&&rendition.settings.height===innerHeight))return;
+    await resizeReader();
+    await contentReady(rendition.getContents().map(content=>content.document));
+  }).catch(fail);
+});
 function operation(id,command){
   operations=operations.then(async()=>{
     try{

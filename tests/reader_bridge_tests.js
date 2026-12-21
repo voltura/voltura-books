@@ -6,7 +6,7 @@ const source=html.slice(html.indexOf("'use strict';"),html.lastIndexOf('</script
 const messages=[],frames=[];
 const context=vm.createContext({
   chrome:{webview:{postMessage:value=>messages.push(value),addEventListener(){}}},
-  document:{addEventListener(){}},window:{addEventListener(){}},
+  document:{addEventListener(){}},window:{addEventListener(event,handler){this[event]=handler;}},
   requestAnimationFrame:callback=>frames.push(callback),innerWidth:800,innerHeight:600,
 });
 vm.runInContext(source,context);
@@ -46,6 +46,16 @@ async function run(){
   assert.deepEqual(Array.from(vm.runInContext('resizedViewport',context)),[1024,768],'resize uses the updated viewport');
   vm.runInContext('resolveLayout()',context);await flush();assert.deepEqual(messages,['done:102','done:103'],'operations retain identity and order');
   messages.length=0;
+  vm.runInContext(`
+    epubReady=true;
+    rendition.settings={width:1024,height:768};
+    rendition.resize=(width,height)=>{rendition.settings={width,height};resizedViewport=[width,height];};
+    innerWidth=480;innerHeight=640;
+    window.resize();window.resize();`,context);
+  await flush();
+  assert.deepEqual(Array.from(vm.runInContext('resizedViewport',context)),[480,640],'late viewport change reflows the EPUB');
+  vm.runInContext('resolveLayout()',context);await flush();
+  assert.deepEqual(messages,[],'viewport correction does not acknowledge another operation');
   vm.runInContext("rendition.next=()=>Promise.reject(new Error('layout failed'));operation('104','next');",context);
   await flush();assert.deepEqual(messages,['failed:104']);
   messages.length=0;
