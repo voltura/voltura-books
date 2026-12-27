@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <set>
 #include <mutex>
 #include <memory>
 #include <sstream>
@@ -42,57 +43,107 @@ struct Zip {
         return bytes;
     }
 };
-std::string packagePath(const Bytes& container){
+std::wstring trim(std::wstring value){
+    value.erase(0,value.find_first_not_of(L" \t\r\n"));
+    value.erase(value.find_last_not_of(L" \t\r\n")+1);
+    return value;
+}
+std::string packagePath(Zip& zip,const Bytes& container){
     std::string package;
-    if(!xml(container,[&](const auto& name,const auto& a){
-        auto type=attr(a,L"media-type");
-        if(name==L"rootfile"&&package.empty()&&(type.empty()||type==L"application/oebps-package+xml"))
-            package=resolve("",attr(a,L"full-path"));
+    if(!xml(container,[&](const auto& name,const auto& a,const auto& parents){
+        if(name!=L"rootfile"||!package.empty()||parents.size()!=2||
+           parents[0]!=L"container"||parents[1]!=L"rootfiles")return;
+        auto type=trim(attr(a,L"media-type"));
+        if(!type.empty()&&_wcsicmp(type.c_str(),L"application/oebps-package+xml"))return;
+        // The container names an archive entry. Some producers URL-encode it.
+        auto target=trim(attr(a,L"full-path"));
+        auto raw=utf8(target);
+        auto path=resolve("",target);
+        if(path.empty())return;
+        if(raw.find('%')!=raw.npos&&raw.find_first_of("\\:")==raw.npos&&raw.front()!='/'&&
+           !raw.starts_with("../")&&raw.find("/../")==raw.npos&&
+           mz_zip_reader_locate_file(&zip.archive,raw.c_str(),nullptr,MZ_ZIP_FLAG_CASE_SENSITIVE)>=0)package=raw;
+        else if(mz_zip_reader_locate_file(&zip.archive,path.c_str(),nullptr,MZ_ZIP_FLAG_CASE_SENSITIVE)>=0)package=path;
     }))return {};
     return package;
 }
+// Check the frame before committing to a candidate. A broken image must not
+// mask the remaining alternatives in an EPUB guide or a Word package.
+bool hasFrame(const Bytes& data){
+    if(data.empty())return false;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IStream> stream;stream.Attach(SHCreateMemStream(data.data(),static_cast<UINT>(data.size())));
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    UINT w=0,h=0;
+    return stream&&SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)))&&
+        SUCCEEDED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnDemand,&decoder))&&
+        SUCCEEDED(decoder->GetFrame(0,&frame))&&SUCCEEDED(frame->GetSize(&w,&h))&&w&&h&&uint64_t(w)*h<=64000000;
+}
 Bytes coverBytes(Zip& zip,std::string* selectedPath=nullptr) {
     constexpr size_t XmlLimit=1024*1024, ImageLimit=8*1024*1024;
-    auto package=packagePath(zip.read("META-INF/container.xml",XmlLimit));
+    auto package=packagePath(zip,zip.read("META-INF/container.xml",XmlLimit));
     if(package.empty())return {};
     struct Item { std::wstring id, href, type, properties; };
-    std::vector<Item> items; std::wstring coverId, guide;
-    if(!xml(zip.read(package,XmlLimit),[&](const auto& name,const auto& a) {
-        if(name==L"meta" && attr(a,L"name")==L"cover") coverId=attr(a,L"content");
-        if(name==L"item") items.push_back({attr(a,L"id"),attr(a,L"href"),attr(a,L"media-type"),attr(a,L"properties")});
-        if(name==L"reference" && attr(a,L"type")==L"cover") guide=attr(a,L"href");
-    })) return {};
-    auto picture=[&](const std::string& path){
-        auto bytes=zip.read(path,ImageLimit);
-        if(selectedPath&&!bytes.empty())*selectedPath=path;
-        return bytes;
-    };
-    // A cover may be an image, or one local XHTML/SVG wrapper around it.
-    auto getImage=[&](const std::wstring& href,const std::wstring& type)->Bytes{
-        auto page=resolve(package,href);
-        if(page.empty())return {};
+    std::vector<Item> items;
+    std::wstring coverId;
+    std::vector<std::wstring> guides;
+    if(!xml(zip.read(package,XmlLimit),[&](const auto& name,const auto& a,const auto& parents) {
+        if(parents.size()!=2||parents[0]!=L"package")return;
+        if(parents[1]==L"metadata"&&name==L"meta"&&attr(a,L"name")==L"cover"&&coverId.empty())
+            coverId=trim(attr(a,L"content"));
+        if(parents[1]==L"manifest"&&name==L"item")
+            items.push_back({attr(a,L"id"),attr(a,L"href"),trim(attr(a,L"media-type")),attr(a,L"properties")});
+        if(parents[1]==L"guide"&&name==L"reference"&&attr(a,L"type")==L"cover")guides.push_back(attr(a,L"href"));
+    }))return {};
+    unsigned remaining=64;
+    auto follow=[&](auto& self,const std::string& page,const std::wstring& type,int depth)->Bytes{
+        if(page.empty()||!remaining||depth>3)return {};
+        --remaining;
         auto dot=page.find_last_of('.');
         auto ext=dot==page.npos?std::string():page.substr(dot);
         std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return char(tolower(c));});
-        if(type!=L"application/xhtml+xml"&&type!=L"image/svg+xml"&&ext!=".svg"&&ext!=".xhtml"&&ext!=".html"&&ext!=".htm"&&ext!=".xml")
-            return picture(page);
+        if(_wcsicmp(type.c_str(),L"application/xhtml+xml")&&_wcsicmp(type.c_str(),L"image/svg+xml")&&
+           ext!=".svg"&&ext!=".xhtml"&&ext!=".html"&&ext!=".htm"&&ext!=".xml"){
+            auto bytes=zip.read(page,ImageLimit);
+            if(!hasFrame(bytes))return {};
+            if(selectedPath)*selectedPath=page;
+            return bytes;
+        }
         std::vector<std::string> candidates;
-        if(!xml(zip.read(page,XmlLimit),[&](const auto& name,const auto& a){
-            if(candidates.size()>=64||(name!=L"img"&&name!=L"image"))return;
-            auto path=resolve(page,attr(a,name==L"img"?L"src":L"href"));
+        auto base=page;
+        bool based=false;
+        if(!xml(zip.read(page,XmlLimit),[&](const auto& name,const auto& a,const auto& parents){
+            if(candidates.size()>=remaining)return;
+            for(auto& parent:parents)if(parent==L"defs"||parent==L"template"||parent==L"script")return;
+            if(name==L"base"&&!based){
+                auto href=trim(attr(a,L"href"));
+                if(href.empty())return;
+                based=true;
+                if(href.ends_with(L"/"))href+=L"_";
+                base=resolve(page,href);
+                return;
+            }
+            if(base.empty()||(name!=L"img"&&name!=L"image"&&name!=L"object"))return;
+            auto path=resolve(base,attr(a,name==L"img"?L"src":name==L"object"?L"data":L"href"));
             if(!path.empty())candidates.push_back(path);
         }))return {};
         for(const auto& path:candidates){
-            auto bytes=picture(path);if(!bytes.empty())return bytes;
+            auto bytes=self(self,path,L"",depth+1);
+            if(!bytes.empty())return bytes;
         }
         return {};
+    };
+    auto getImage=[&](const std::wstring& href,const std::wstring& type){
+        return follow(follow,resolve(package,href),type,0);
     };
     for(const auto& item:items) {
         std::wistringstream properties(item.properties); std::wstring token;
         while(properties>>token) if(token==L"cover-image") { auto bytes=getImage(item.href,item.type); if(!bytes.empty()) return bytes; }
     }
     for(const auto& item:items) if(!coverId.empty() && item.id==coverId) { auto bytes=getImage(item.href,item.type); if(!bytes.empty()) return bytes; }
-    return guide.empty()?Bytes{}:getImage(guide,L"");
+    for(auto& guide:guides){auto bytes=getImage(guide,L"");if(!bytes.empty())return bytes;}
+    return {};
 }
 }
 BookDetails loadBookDetails(const std::filesystem::path& file,unsigned knownPages) noexcept {
@@ -131,11 +182,25 @@ BookDetails loadBookDetails(const std::filesystem::path& file,unsigned knownPage
             reader->SetProperty(XmlReaderProperty_MaxElementDepth,64);
             if(FAILED(reader->SetInput(stream.Get()))) return;
             const bool epub=std::wstring(format->extension)==L".epub";
-            XmlNodeType type; std::wstring current,value;
-            BookDetails parsed;
-            bool metadata=false;
-            UINT fieldDepth=epub?2:1,level=0;
+            // Refinements can follow the title or creator they describe.
+            struct Field{std::wstring name,id,role,value;};
+            std::vector<Field> fields;
+            std::map<std::wstring,std::wstring> roles;
+            std::wstring mainId;
+            Field current;
+            auto attribute=[&](const wchar_t* name,const wchar_t* uri=nullptr){
+                std::wstring value;
+                if(reader->MoveToAttributeByName(name,uri)==S_OK){
+                    const wchar_t* text=nullptr;
+                    if(SUCCEEDED(reader->GetValue(&text,nullptr))&&text)value=trim(text);
+                    reader->MoveToElement();
+                }
+                return value;
+            };
+            bool metadata=false,legacy=false,space=false;
+            UINT fieldDepth=0,level=0;
             HRESULT hr;
+            XmlNodeType type;
             while((hr=reader->Read(&type))==S_OK) {
                 if(type==XmlNodeType_EndElement)--level;
                 const auto depth=level;
@@ -143,37 +208,77 @@ BookDetails loadBookDetails(const std::filesystem::path& file,unsigned knownPage
                 const wchar_t* text=nullptr;
                 if(type==XmlNodeType_Element) {
                     reader->GetLocalName(&text,nullptr);
-                    std::wstring_view name(text);
-                    if(epub&&depth==1)metadata=name==L"metadata";
-                    if(depth!=fieldDepth||(epub&&!metadata)||reader->IsEmptyElement())continue;
-                    if(pageCount?name==L"Pages":name==L"title"||name==L"creator"||name==L"publisher")current=name;
-                }else if(!current.empty()&&(type==XmlNodeType_Text||type==XmlNodeType_CDATA||type==XmlNodeType_Whitespace)){
-                    UINT length=0;
-                    if(SUCCEEDED(reader->GetValue(&text,&length))&&value.size()<512)
-                        value.append(text,(std::min)(size_t(length),512-value.size()));
-                }else if(type==XmlNodeType_EndElement&&depth==fieldDepth&&!current.empty()){
-                    if(!value.empty()&&value.back()>=0xd800&&value.back()<=0xdbff)value.pop_back();
-                    value.erase(0,value.find_first_not_of(L" \t\r\n"));
-                    value.erase(value.find_last_not_of(L" \t\r\n")+1);
-                    if(current==L"title"&&parsed.title.empty())parsed.title=value;
-                    if(current==L"creator"&&!value.empty()){
-                        if(!parsed.author.empty())parsed.author+=L", ";
-                        parsed.author+=value;
+                    std::wstring name(text);
+                    if(!depth){
+                        if(epub?name!=L"package":name!=L"properties"&&name!=L"Properties"&&name!=L"coreProperties")return;
+                        continue;
                     }
-                    if(current==L"publisher"&&parsed.publisher.empty())parsed.publisher=value;
-                    if(current==L"Pages"&&!value.empty()&&value.size()<=6&&value.find_first_not_of(L"0123456789")==value.npos)
-                        parsed.pages=std::stoul(value);
-                    current.clear();value.clear();
+                    if(epub&&depth==1)metadata=name==L"metadata";
+                    if(epub&&depth==2)legacy=name==L"dc-metadata";
+                    if(depth!=(epub?(legacy?3u:2u):1u)||(epub&&!metadata)||reader->IsEmptyElement())continue;
+                    if(name==L"meta"&&epub){
+                        auto property=attribute(L"property"),ref=attribute(L"refines");
+                        if((property!=L"title-type"&&property!=L"role")||ref.size()<2||ref.front()!=L'#')continue;
+                        current={property,ref.substr(1)};
+                    }else{
+                        if(pageCount?name!=L"Pages":name!=L"title"&&name!=L"creator"&&name!=L"publisher")continue;
+                        const wchar_t* raw=nullptr;
+                        reader->GetNamespaceUri(&raw,nullptr);
+                        std::wstring_view ns(raw?raw:L"");
+                        if(!pageCount&&!ns.empty()&&ns!=L"http://purl.org/dc/elements/1.1/"&&
+                           ns!=L"http://purl.org/dc/elements/1.0/"&&ns!=L"http://purl.org/dc/terms/"&&
+                           ns!=L"http://www.idpf.org/2007/opf")continue;
+                        current={name,attribute(L"id"),attribute(L"role",L"http://www.idpf.org/2007/opf")};
+                    }
+                    space=false;
+                    fieldDepth=depth;
+                }else if(!current.name.empty()&&(type==XmlNodeType_Text||type==XmlNodeType_CDATA||type==XmlNodeType_Whitespace)){
+                    UINT length=0;
+                    if(FAILED(reader->GetValue(&text,&length)))return;
+                    for(UINT i=0;i<length&&current.value.size()<512;++i){
+                        if(wcschr(L" \t\r\n",text[i])){space=!current.value.empty();continue;}
+                        if(space)current.value+=L' ';
+                        space=false;
+                        if(current.value.size()<512)current.value+=text[i];
+                    }
+                }else if(type==XmlNodeType_EndElement&&depth==fieldDepth&&!current.name.empty()){
+                    auto& value=current.value;
+                    if(!value.empty()&&value.back()>=0xd800&&value.back()<=0xdbff)value.pop_back();
+                    if(!value.empty()&&value.back()==L' ')value.pop_back();
+                    if(current.name==L"title-type"&&value==L"main")mainId=current.id;
+                    else if(current.name==L"role")roles[current.id]=value;
+                    else if(!value.empty())fields.push_back(std::move(current));
+                    current={};
                 }
             }
             if(hr!=S_FALSE)return;
+            BookDetails parsed;
+            std::set<std::wstring> authors;
+            for(auto& field:fields){
+                auto& value=field.value;
+                if(field.name==L"title"&&(parsed.title.empty()||(!mainId.empty()&&mainId==field.id)))parsed.title=value;
+                if(field.name==L"creator"){
+                    if(roles.contains(field.id))field.role=roles.at(field.id);
+                    if(field.role==L"ill"||field.role==L"edt"||field.role==L"trl"||
+                       field.role==L"nrt"||field.role==L"pbl")continue;
+                    if(!authors.insert(value).second)continue;
+                    if(!parsed.author.empty())parsed.author+=L", ";
+                    parsed.author+=value;
+                }
+                if(field.name==L"publisher"&&parsed.publisher.empty())parsed.publisher=value;
+                if(field.name==L"Pages"){
+                    value.erase(0,value.find_first_not_of(L'0'));
+                    if(!value.empty()&&value.size()<=6&&value.find_first_not_of(L"0123456789")==value.npos)
+                        parsed.pages=std::stoul(value);
+                }
+            }
             if(!parsed.title.empty())details.title=parsed.title;
             if(!parsed.author.empty())details.author=parsed.author;
             if(!parsed.publisher.empty())details.publisher=parsed.publisher;
             if(parsed.pages&&!knownPages){details.pages=parsed.pages;details.savedPageCount=true;}
         };
         if(std::wstring(format->extension)==L".epub") {
-            auto package=packagePath(zip.read("META-INF/container.xml",1024*1024));
+            auto package=packagePath(zip,zip.read("META-INF/container.xml",1024*1024));
             if(!package.empty())readText(zip.read(package,1024*1024),false);
         } else {
             readText(zip.read(part(zip.archive,L"metadata/core-properties","docProps/core.xml"),1024*1024),false);
@@ -230,10 +335,11 @@ static HBITMAP loadImage(const std::filesystem::path& epub, int width, int heigh
             if(!zip.file || !mz_zip_reader_init_cfile(&zip.archive,zip.file,0,0) || mz_zip_reader_get_num_files(&zip.archive)>10000) return nullptr;
             if(std::wstring(format->extension)==L".epub") bytes=coverBytes(zip);
             else {
-                auto thumb=part(zip.archive,L"metadata/thumbnail","");
+                bool declared=false;
+                auto thumb=part(zip.archive,L"metadata/thumbnail","",&declared);
                 if(!thumb.empty())bytes=zip.read(thumb,8*1024*1024);
-                if(bytes.empty())for(auto name:{"docProps/thumbnail.jpeg","docProps/thumbnail.png","docProps/thumbnail.jpg"}) {
-                    bytes=zip.read(name,8*1024*1024); if(!bytes.empty()) break;
+                if(!declared)for(auto name:{"docProps/thumbnail.jpeg","docProps/thumbnail.png","docProps/thumbnail.jpg"}) {
+                    bytes=zip.read(name,8*1024*1024); if(hasFrame(bytes))break;
                 }
             }
             if(bytes.empty()) return nullptr;
@@ -292,6 +398,7 @@ std::shared_ptr<EpubResources> loadEpubResources(const std::filesystem::path& fi
             if(!mz_zip_reader_file_stat(&zip.archive,i,&entry) || entry.m_is_encrypted || mz_zip_reader_get_filename(&zip.archive,i,nullptr,0)>sizeof(entry.m_filename)) return {};
             if(entry.m_is_directory) continue;
             std::string name=entry.m_filename;
+            if(name=="."||name.starts_with("./")||name.ends_with("/.")||name.find("/./")!=name.npos||name.find("//")!=name.npos)return {};
             if(name.empty() || name.front()=='/' || name.find_first_of("\\:")!=std::string::npos || name.starts_with("../") || name.find("/../")!=std::string::npos || name.ends_with("/..") || name==".." || result->files.contains(name)) return {};
             if(name=="META-INF/encryption.xml") return {}; // No DRM or obfuscated fonts in this reader.
             if(entry.m_uncomp_size>16*1024*1024 || total+entry.m_uncomp_size>128*1024*1024) return {};
@@ -301,22 +408,23 @@ std::shared_ptr<EpubResources> loadEpubResources(const std::filesystem::path& fi
         }
         auto container=result->files.find("META-INF/container.xml");
         if(container==result->files.end())return {};
-        result->package=packagePath(container->second);
+        result->package=packagePath(zip,container->second);
         auto package=result->files.find(result->package);
         if(package==result->files.end())return {};
         std::map<std::wstring,std::string> manifest;
-        bool spine=false;
+        bool spine=false,invalid=false;
         if(!xml(package->second,[&](const auto& name,const auto& attrs,const auto& parents){
             if(parents.size()!=2||parents[0]!=L"package")return;
             if(name==L"item"&&parents[1]==L"manifest"){
                 auto id=attr(attrs,L"id");
-                if(!id.empty())manifest[id]=resolve(result->package,attr(attrs,L"href"));
+                if(!id.empty()&&!manifest.emplace(id,resolve(result->package,attr(attrs,L"href"))).second)invalid=true;
             }
             if(name==L"itemref"&&parents[1]==L"spine"){
                 auto item=manifest.find(attr(attrs,L"idref"));
-                if(item!=manifest.end()&&result->files.contains(item->second))spine=true;
+                if(item!=manifest.end()&&result->files.contains(item->second)&&!result->files.at(item->second).empty())spine=true;
+                else if(attr(attrs,L"linear")!=L"no")invalid=true;
             }
-        })||!spine)return {};
+        })||invalid||!spine)return {};
         coverBytes(zip,&result->coverImage);
         return result;
     } catch(...) { return {}; }

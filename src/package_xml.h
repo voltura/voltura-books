@@ -7,6 +7,7 @@
 #include <wrl/client.h>
 #include <map>
 #include <sstream>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -32,7 +33,11 @@ bool xml(const std::vector<BYTE>& data, Visitor visit) {
             do {
                 const wchar_t *key = nullptr, *value = nullptr;
                 if (FAILED(reader->GetLocalName(&key, nullptr)) || FAILED(reader->GetValue(&value, nullptr))) return false;
-                attrs[key] = value;
+                const wchar_t* uri=nullptr;
+                if(FAILED(reader->GetNamespaceUri(&uri,nullptr)))return false;
+                if(!uri||!*uri)attrs[key]=value;
+                else if(std::wstring_view(uri)==L"http://www.w3.org/1999/xlink"&&std::wstring_view(key)==L"href")
+                    attrs.try_emplace(key,value);
             } while (reader->MoveToNextAttribute() == S_OK);
             reader->MoveToElement();
         }
@@ -61,6 +66,8 @@ inline std::string resolve(const std::string& base, const std::wstring& href) {
     if(start==href.npos)return {};
     auto ref = utf8(href.substr(start,href.find_last_not_of(L" \t\r\n")-start+1));
     ref = ref.substr(0, ref.find_first_of("?#"));
+    bool rooted=ref.starts_with('/');
+    if(rooted)ref.erase(0,1);
     std::string decoded;
     auto hex = [](char c) -> int { if(c >= '0' && c <= '9') return c-'0'; if(c >= 'a' && c <= 'f') return c-'a'+10; if(c >= 'A' && c <= 'F') return c-'A'+10; return -1; };
     for (size_t i=0; i<ref.size(); ++i) {
@@ -69,7 +76,7 @@ inline std::string resolve(const std::string& base, const std::wstring& href) {
     }
     if (decoded.empty() || decoded.front()=='/' || decoded.find_first_of(":\\")!=std::string::npos || decoded.find('\0')!=std::string::npos) return {};
     auto slash=base.find_last_of('/');
-    std::istringstream input((slash==std::string::npos ? "" : base.substr(0,slash+1))+decoded);
+    std::istringstream input((rooted||slash==std::string::npos ? "" : base.substr(0,slash+1))+decoded);
     std::vector<std::string> parts; std::string part;
     while(std::getline(input,part,'/')) {
         if(part.empty() || part==".") continue;
@@ -82,12 +89,15 @@ inline std::string resolve(const std::string& base, const std::wstring& href) {
 }
 // Resolve internal package-level relationships only. A missing relationship
 // permits the conventional filename used by older document generators.
-inline std::string part(mz_zip_archive& zip,const std::wstring& relationship,const std::string& fallback){
+inline std::string part(mz_zip_archive& zip,const std::wstring& relationship,const std::string& fallback,bool* declared=nullptr){
+    if(declared)*declared=false;
     int index=mz_zip_reader_locate_file(&zip,"_rels/.rels",nullptr,MZ_ZIP_FLAG_CASE_SENSITIVE);
     mz_zip_archive_file_stat stat{};
-    if(index<0||!mz_zip_reader_file_stat(&zip,index,&stat)||!stat.m_uncomp_size||stat.m_uncomp_size>1024*1024)return fallback;
+    if(index<0)return fallback;
+    if(declared)*declared=true;
+    if(!mz_zip_reader_file_stat(&zip,index,&stat)||!stat.m_uncomp_size||stat.m_uncomp_size>1024*1024)return {};
     std::vector<BYTE> bytes(static_cast<size_t>(stat.m_uncomp_size));
-    if(!mz_zip_reader_extract_to_mem(&zip,index,bytes.data(),bytes.size(),0))return fallback;
+    if(!mz_zip_reader_extract_to_mem(&zip,index,bytes.data(),bytes.size(),0))return {};
     std::string path=fallback;
     bool found=false;
     bool valid=xml(bytes,[&](const auto& name,const auto& a,const auto& parents){
@@ -98,9 +108,10 @@ inline std::string part(mz_zip_archive& zip,const std::wstring& relationship,con
            type!=L"http://schemas.openxmlformats.org/package/2006/relationships/"+relationship)return;
         found=true;
         auto target=attr(a,L"Target");
-        if(target.starts_with(L"/"))target.erase(0,1);
+
         path=attr(a,L"TargetMode")==L"External"?"":resolve("",target);
     });
-    return valid?path:fallback;
+    if(declared)*declared=found||!valid;
+    return valid?path:std::string{};
 }
 }

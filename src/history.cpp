@@ -1,6 +1,9 @@
 #include "history.h"
 #include <bcrypt.h>
 #include <array>
+#include <string_view>
+#include <charconv>
+#include <cctype>
 #include <fstream>
 #include <cwctype>
 #include <vector>
@@ -21,6 +24,32 @@ std::string field(const std::wstring& input) {
         else escaped+=static_cast<char>(c);
     }
     return escaped;
+}
+// Only rows that could have been written by recordSent count as deliveries.
+bool validTimestamp(std::string_view stamp) {
+    if(stamp.size()!=20||stamp[4]!='-'||stamp[7]!='-'||stamp[10]!='T'||
+       stamp[13]!=':'||stamp[16]!=':'||stamp[19]!='Z')return false;
+    auto number=[&](size_t start,WORD& out,size_t count=2){
+        auto first=stamp.data()+start;
+        auto parsed=std::from_chars(first,first+count,out);
+        return parsed.ec==std::errc{}&&parsed.ptr==first+count;
+    };
+    SYSTEMTIME time{};FILETIME file{};
+    return number(0,time.wYear,4)&&number(5,time.wMonth)&&number(8,time.wDay)&&
+           number(11,time.wHour)&&number(14,time.wMinute)&&number(17,time.wSecond)&&
+           SystemTimeToFileTime(&time,&file);
+}
+bool validFilename(std::string_view value){
+    if(value.empty())return false;
+    for(size_t i=0;i<value.size();++i){
+        unsigned char c=value[i];
+        if(c<32||c==127)return false;
+        if(c=='%'){
+            if(i+2>=value.size()||!isxdigit((unsigned char)value[i+1])||!isxdigit((unsigned char)value[i+2]))return false;
+            i+=2;
+        }
+    }
+    return true;
 }
 std::string key(const std::string& hash, std::wstring recipient) {
     for(auto& c:recipient) c=static_cast<wchar_t>(towlower(c));
@@ -61,14 +90,19 @@ bool sentBefore(const fs::path& history, const std::string& hash, const std::wst
     if(!input) throw std::runtime_error("Could not read sent-book history.");
     auto prefix=key(hash,recipient);
     std::string line;
+    bool first=true;
     while(std::getline(input,line)) {
+        if(first&&line.starts_with("\xef\xbb\xbf"))line.erase(0,3);
+        first=false;
         // Ignore a final partial record if a previous process stopped mid-write.
-        if(input.eof()||!line.starts_with(prefix))continue;
+        if(input.eof()||line.size()<prefix.size()||line.find('\0')!=line.npos||
+           _strnicmp(line.c_str(),prefix.c_str(),prefix.size())!=0)continue;
         if(line.back()=='\r')line.pop_back();
         auto timestampEnd=line.find('\t',prefix.size());
-        if(timestampEnd==line.npos||timestampEnd==prefix.size())continue;
+        if(timestampEnd==line.npos||!validTimestamp(std::string_view(line).substr(prefix.size(),timestampEnd-prefix.size())))continue;
         auto filenameEnd=line.find('\t',timestampEnd+1);
-        if(filenameEnd!=line.npos&&filenameEnd>timestampEnd+1&&line.substr(filenameEnd+1)=="accepted")return true;
+        if(filenameEnd!=line.npos&&validFilename(std::string_view(line).substr(timestampEnd+1,filenameEnd-timestampEnd-1))&&
+           line.substr(filenameEnd+1)=="accepted")return true;
     }
     if(input.bad()) throw std::runtime_error("Could not read sent-book history.");
     return false;

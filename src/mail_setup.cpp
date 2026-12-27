@@ -82,7 +82,16 @@ MailSetup parseMailSetup(const std::string& xml) {
     if(FAILED(reader->SetInput(stream.Get()))) return result;
     bool outgoing=false,password=false,oauth=false,invalid=false;
     UINT serverDepth=0,level=0;
-    std::wstring field,value;
+    std::wstring field,value,root;
+    bool provider=false;
+    auto scalar=[](const std::wstring& key){
+        return key==L"hostname"||key==L"socketType"||key==L"port"||key==L"username";
+    };
+    auto trim=[](std::wstring text){
+        text.erase(0,text.find_first_not_of(L" \t\r\n"));
+        text.erase(text.find_last_not_of(L" \t\r\n")+1);
+        return text;
+    };
     std::map<std::wstring,std::wstring> fields;
     XmlNodeType type; HRESULT hr;
     while((hr=reader->Read(&type))==S_OK) {
@@ -93,10 +102,13 @@ MailSetup parseMailSetup(const std::string& xml) {
         if(type==XmlNodeType_Element) {
             reader->GetLocalName(&raw,nullptr);
             std::wstring name(raw);
-            if(!outgoing&&name==L"outgoingServer"&&!reader->IsEmptyElement()){
+            if(depth==0)root=name;
+            if(depth==1)provider=root==L"clientConfig"&&name==L"emailProvider";
+            bool serverSlot=(depth==2&&provider)||(depth==1&&(root==L"provider"||root==L"emailProvider"));
+            if(serverSlot&&!outgoing&&name==L"outgoingServer"&&!reader->IsEmptyElement()){
                 if(reader->MoveToAttributeByName(L"type",nullptr)==S_OK){
                     reader->GetValue(&raw,nullptr);
-                    outgoing=std::wstring_view(raw)==L"smtp";
+                    outgoing=trim(raw)==L"smtp";
                     reader->MoveToElement();
                 }
                 serverDepth=depth;
@@ -104,21 +116,21 @@ MailSetup parseMailSetup(const std::string& xml) {
                 fields.clear();field.clear();
             }else if(outgoing&&depth==serverDepth+1){
                 field=name;value.clear();
-                if(reader->IsEmptyElement())field.clear();
+                if(reader->IsEmptyElement()){if(scalar(field))invalid=true;field.clear();}
             }else if(outgoing&&depth>serverDepth+1){
                 // Extensions may contain their own settings. Never merge them.
+                if(scalar(field))invalid=true;
                 field.clear();
             }
         }else if(outgoing&&!field.empty()&&(type==XmlNodeType_Text||type==XmlNodeType_CDATA||type==XmlNodeType_Whitespace)){
             reader->GetValue(&raw,nullptr);value+=raw;
         }else if(outgoing&&type==XmlNodeType_EndElement){
             if(depth==serverDepth+1&&!field.empty()){
-                value.erase(0,value.find_first_not_of(L" \t\r\n"));
-                value.erase(value.find_last_not_of(L" \t\r\n")+1);
+                value=trim(std::move(value));
                 if(field==L"authentication"){
                     password|=value==L"password-cleartext"||value==L"password-encrypted";
                     oauth|=value==L"OAuth2";
-                }else if(field==L"hostname"||field==L"socketType"||field==L"port"||field==L"username"){
+                }else if(scalar(field)){
                     if(!fields.emplace(field,value).second)invalid=true;
                 }
                 field.clear();
@@ -126,20 +138,22 @@ MailSetup parseMailSetup(const std::string& xml) {
             if(depth!=serverDepth)continue;
             outgoing=false;
             if(invalid||!result.host.empty())continue;
-            if(!password&&oauth){
-                result.guidance=L"This provider requires browser sign-in, which this version does not support. Use another sender email address.";
-                continue;
-            }
             auto& host=fields[L"hostname"];
             auto& port=fields[L"port"];
             auto& security=fields[L"socketType"];
-            if(!password||fields[L"username"]!=L"%EMAILADDRESS%"||!domainName(host)||
+            port.erase(0,port.find_first_not_of(L'0'));
+            if(fields[L"username"]!=L"%EMAILADDRESS%"||
                (security!=L"SSL"&&security!=L"STARTTLS")||port.empty()||port.size()>5||
                port.find_first_not_of(L"0123456789")!=port.npos)continue;
             Settings check;
             check.sender=L"sender@example.com";check.kindle=L"reader@example.com";
             check.host=host;check.port=std::stoi(port);
             if(!validate(check).empty())continue;
+            if(!password&&oauth){
+                result.guidance=L"This provider requires browser sign-in, which this version does not support. Use another sender email address.";
+                continue;
+            }
+            if(!password)continue;
             result.host=host;result.port=check.port;result.startTls=security==L"STARTTLS";
             result.guidance=L"Email server found: "+host+L". Use the password for your sender email account.";
             if(_wcsicmp(host.c_str(),L"smtp.gmail.com")==0||_wcsicmp(host.c_str(),L"smtp.googlemail.com")==0)

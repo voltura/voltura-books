@@ -68,7 +68,19 @@ std::shared_ptr<ReaderTextFile> extractDocxText(const std::filesystem::path& sou
             if(pending&&!emit(&pending,1))return false;
             pending=0;return true;
         };
-        struct Frame{bool skip=false,body=false,run=false;};
+        struct Frame{
+            bool skip=false,body=false,run=false,joinNext=false;
+            std::wstring name;
+            unsigned columns=1;
+        };
+        bool sawBody=false;
+        std::vector<bool> fieldInstructions;
+        unsigned instructionDepth=0;
+        auto tabs=[&](unsigned count){
+            if(!drain())return false;
+            while(count--)if(!emit(L"\t",1))return false;
+            return true;
+        };
         std::vector<Frame> stack;
         XmlNodeType type;HRESULT hr;
         while((hr=reader->Read(&type))==S_OK){
@@ -90,30 +102,77 @@ std::shared_ptr<ReaderTextFile> extractDocxText(const std::filesystem::path& sou
                         frame.skip=stack.back().skip;
                         frame.body=stack.back().body;
                     }
-                    frame.body|=stack.size()==1&&word&&local==L"body";
-                    frame.run=word&&local==L"r";
-                    if(word&&(local==L"moveFrom"||local==L"del"||local==L"pPr"||local==L"rPrChange"))frame.skip=true;
-                    // Use the portable fallback branch once, never both renderings.
-                    if(local==L"Choice"&&uri==L"http://schemas.openxmlformats.org/markup-compatibility/2006")frame.skip=true;
-                    if(!frame.skip&&word&&local==L"vanish"&&stack.size()>=2&&stack[stack.size()-2].run){
-                        std::wstring value;
-                        if(reader->MoveToAttributeByName(L"val",ns)==S_OK){
+                    if(stack.size()==1&&word&&local==L"body"){
+                        if(sawBody)return {};
+                        sawBody=frame.body=true;
+                    }
+                    if(word)frame.name=local;
+                    auto attr=[&](const wchar_t* key){
+                        std::wstring result;
+                        if(reader->MoveToAttributeByName(key,ns)==S_OK){
                             const wchar_t* raw=nullptr;reader->GetValue(&raw,nullptr);
-                            if(raw)value=raw;
+                            if(raw)result=raw;
                             reader->MoveToElement();
                         }
+                        return result;
+                    };
+                    auto parent=[&](size_t n,std::wstring_view key){
+                        return stack.size()>=n&&stack[stack.size()-n].name==key;
+                    };
+                    // Tracked deletions can affect the containing row or
+                    // paragraph mark rather than a range of text.
+                    if(word&&local==L"del"){
+                        if(parent(1,L"trPr")&&parent(2,L"tr"))stack[stack.size()-2].skip=true;
+                        if(parent(1,L"rPr")&&parent(2,L"pPr")&&parent(3,L"p"))stack[stack.size()-3].joinNext=true;
+                    }
+                    if(frame.body&&!frame.skip&&word){
+                        if(local==L"fldChar"){
+                            auto kind=attr(L"fldCharType");
+                            if(kind==L"begin"){
+                                if(fieldInstructions.size()>=128)return {};
+                                fieldInstructions.push_back(true);++instructionDepth;
+                            }else if(!fieldInstructions.empty()&&(kind==L"separate"||kind==L"end")){
+                                if(fieldInstructions.back())--instructionDepth;
+                                fieldInstructions.back()=false;
+                                if(kind==L"end")fieldInstructions.pop_back();
+                            }
+                        }
+                        if((local==L"gridSpan"&&parent(1,L"tcPr")&&parent(2,L"tc"))||
+                           (local==L"gridBefore"&&parent(1,L"trPr")&&parent(2,L"tr"))){
+                            auto value=attr(L"val");
+                            if(!value.empty()&&value.size()<=4&&value.find_first_not_of(L"0123456789")==value.npos){
+                                auto cols=std::stoul(value);
+                                if(cols&&cols<=1024)stack[stack.size()-2].columns=local==L"gridBefore"?cols+1:cols;
+                            }
+                        }
+                    }
+                    frame.run=word&&local==L"r";
+                    if(word&&(local==L"rt"||local==L"moveFrom"||local==L"del"||local==L"pPr"||local==L"rPrChange"))frame.skip=true;
+                    // Use the portable fallback branch once, never both renderings.
+                    if(local==L"Choice"&&uri==L"http://schemas.openxmlformats.org/markup-compatibility/2006")frame.skip=true;
+                    if(!frame.skip&&word&&(local==L"vanish"||local==L"webHidden")&&stack.size()>=2&&stack[stack.size()-2].run){
+                        auto value=attr(L"val");
                         if(value!=L"0"&&value!=L"false"&&value!=L"off")stack[stack.size()-2].skip=true;
                     }
                     stack.push_back(frame);
                 }
                 if(stack.empty())return {};
-                bool visible=stack.back().body&&!stack.back().skip;
+                bool visible=stack.back().body&&!stack.back().skip&&!instructionDepth;
                 inText=visible&&start&&!end&&(word||math)&&local==L"t";
                 if(visible&&word){
-                    if(end&&local==L"p"){
+                    if(start&&local==L"tc"&&stack.size()>1&&stack[stack.size()-2].name==L"tr"){
+                        auto& row=stack[stack.size()-2];
+                        if(row.columns>1&&!tabs(row.columns-1))return {};
+                        row.columns=1;
+                    }
+                    if(end&&local==L"p"&&!stack.back().joinNext){
                         if(!drain())return {};
                         pending=L'\n';
-                    }else if(end&&local==L"tc")pending=L'\t';
+                    }else if(end&&local==L"tc"){
+                        pending=0;
+                        if(stack.back().columns>1&&!tabs(stack.back().columns-1))return {};
+                        pending=L'\t';
+                    }
                     else if(end&&local==L"tr")pending=L'\n';
                     else if(start){
                         wchar_t ch=0;
