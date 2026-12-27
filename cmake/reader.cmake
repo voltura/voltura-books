@@ -1,11 +1,11 @@
-FetchContent_Declare(webview URL https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4191.47/microsoft.web.webview2.1.0.4191.47.nupkg
-  URL_HASH SHA256=f492bbf547d0da329553b6727435b677579b1e9f91cc9e4a1ad029366d5f23d0)
+FetchContent_Declare(webview URL https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4443.33/microsoft.web.webview2.1.0.4443.33.nupkg
+  URL_HASH SHA256=a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b)
 FetchContent_Declare(epubjs URL https://registry.npmjs.org/epubjs/-/epubjs-0.3.93.tgz
   URL_HASH SHA256=180b33059ca15e2b4f129eb7fef6cae0bf6005c02af5194d13e5cb48378d538f)
-FetchContent_Declare(jszip URL https://registry.npmjs.org/jszip/-/jszip-3.10.1.tgz
-  URL_HASH SHA256=5117f4a2a645aeb307bf3b829c575ad58135cc97e75291e594532ab5b5b21b23)
-FetchContent_Declare(docxpreview URL https://registry.npmjs.org/docx-preview/-/docx-preview-0.4.0.tgz
-  URL_HASH SHA256=94c336d6a1ea69d188bc95bfb4c6de55ea6414270477359ddda557d1a5bea447)
+FetchContent_Declare(jszip URL https://registry.npmjs.org/jszip/-/jszip-3.10.2.tgz
+  URL_HASH SHA256=4ee15dcb3f5433b736a41d091bcad37facee4a4aa96f9e21194789da886ac226)
+FetchContent_Declare(docxpreview URL https://registry.npmjs.org/docx-preview/-/docx-preview-0.4.1.tgz
+  URL_HASH SHA256=b5c34d9fb04b3d70ba8cde8a71e2d361325993652ea917817654ed9431750432)
 FetchContent_MakeAvailable(webview epubjs jszip docxpreview)
 configure_file(src/reader_assets.rc.in generated/reader_assets.rc @ONLY)
 add_library(books_reader src/reader.cpp src/docx_text.cpp)
@@ -78,4 +78,4 @@ if(BOOKS_BUILD_TESTS)
 endif()
 
 file(READ ${docxpreview_SOURCE_DIR}/LICENSE DOCX_NOTICE)
-file(APPEND ${CMAKE_CURRENT_BINARY_DIR}/THIRD-PARTY-NOTICES.txt "\ndocx-preview 0.4.0\nCopyright Volodymyr Baydalka\n${DOCX_NOTICE}\n")
+file(APPEND ${CMAKE_CURRENT_BINARY_DIR}/THIRD-PARTY-NOTICES.txt "\ndocx-preview 0.4.1\nCopyright Volodymyr Baydalka\n${DOCX_NOTICE}\n")

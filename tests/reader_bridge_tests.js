@@ -126,6 +126,20 @@ async function run(){
     report(first);
   `,context);
   assert.deepEqual(messages,['state:00','state:10'],'fractional page two still allows a backward turn');
+  // A return to start updates the bookmark before completion, even if the
+  // rendition reports a stale location while changing sections.
+  messages.length=0;
+  vm.runInContext('htmlReady=true;htmlFrame.contentDocument.scrollingElement=root;root.scrollTo=({top})=>root.scrollTop=top;chrome.webview.message({data:"op:107:start"})',context);
+  await flush();
+  assert.equal(vm.runInContext('root.scrollTop',context),0);
+  assert.equal(JSON.parse(decodeURIComponent(messages.find(m=>m.startsWith('position:')).slice(9))).progress,0);
+  assert.equal(messages.at(-1),'done:107');
+  messages.length=0;
+  vm.runInContext('htmlFrame=null;firstReadingIndex=1;rendition.currentLocation=()=>first;rendition.display=async target=>{restoredCfi=target;report({...first,start:{...first.start,cfi:"stale"}})};chrome.webview.message({data:"op:108:start"})',context);
+  await flush();
+  assert.equal(vm.runInContext('restoredCfi',context),1,'skip duplicate cover when returning to start');
+  assert.equal(messages.filter(m=>m.startsWith('position:')).at(-1),mark);
+  assert.equal(messages.at(-1),'done:108');
   console.log('PASS: EPUB and HTML/DOCX completion, image decode, operation queue and errors');
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

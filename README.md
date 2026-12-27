@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/assets/book.svg" width="80" height="80" alt=""></p>
 <h1 align="center">Voltura Books</h1>
 <p align="center">Your next read. One right-click away.</p>
-<p align="center"><a href="https://github.com/voltura/voltura-books/releases">Download for Windows</a> · <a href="https://voltura.github.io/voltura-books/">Website</a> · <a href="https://github.com/voltura/voltura-books/issues">Help & feedback</a></p>
+<p align="center"><a href="https://github.com/voltura/voltura-books/releases">Download for Windows</a> · <a href="https://books.voltura.se/">Website</a> · <a href="https://github.com/voltura/voltura-books/issues">Help & feedback</a></p>
 
 Send books and documents to your Kindle from Windows Explorer. Select one or more, right-click, and choose
 **Send to Kindle with Voltura Books**, and get back to reading. Voltura Books is a small native Windows
@@ -50,12 +50,13 @@ All routes open the same sending window with the cover and duplicate reminder.
 
 Resize or maximize **Browse books** and drag the divider between the list and the preview when there is extra width. The window remembers its position, size, maximized state and divider setting. Recent previews stay in a bounded memory cache until you refresh, change folders or close the window.
 
-Double-click a file or press **Enter** in the list or tiles to read it. PDFs and images open in full screen. For EPUB, Word, RTF, TXT and HTML, **Read** opens the document in the preview. To read a PDF inline, use the right edge arrow to advance from the first page. Hover near the left or right edge to turn pages, or use the Left/Right keys while the reader has focus.
-A single-page, image-only EPUB opening that repeats the displayed cover resource
-is skipped; distinct or ambiguous opening sections are kept.
-The fullscreen control appears near the top-right on the cover and while reading.
-The details panel also has a **Full screen** button. **F11** toggles
-fullscreen and **Esc** returns to Browse books without closing it. When you return to a book, open it as usual to continue where you left off, even after restarting Voltura Books. Selecting a file to preview its cover keeps your saved place.
+Select a book to preview its cover. **Read**, **Enter**, and double-click open the book at your saved position. PDFs and images open in full screen. You can also start reading with **Left** or **Right** from the list or a focused cover. In Tiles, the arrow keys move between books.
+
+Choose **Full screen**, use the icon at the top right of the preview, or press **F11** to read directly from your saved place. **Esc** returns to the windowed view. Switching books or restarting the app keeps your place in each book.
+
+While reading, press **Left** or **Right** or hover near the edges to turn pages. To go back to the beginning in one step, hover near the left edge and choose **Return to start** above the previous-page arrow. This updates your saved position for that book. For PDFs, the preview is page one. The right edge arrow opens a saved later page inline or advances to page two.
+
+If an EPUB opens with a single image that repeats the displayed cover, reading starts on the next page. Distinct or ambiguous opening pages are kept.
 
 Voltura Books remembers the PDF page, EPUB text location, or document scroll position. Word and HTML files use the closest available position if the layout changes. Positions are stored locally in `%LOCALAPPDATA%\Voltura Books\positions.ini`, separately from sending history. Moving, renaming or changing a file can start it from the beginning. To clear all saved positions, close the app and delete that file.
 Image previews (JPEG, PNG, GIF, and BMP) also support fullscreen through the
@@ -79,8 +80,7 @@ Encrypted, damaged, and pre-97 DOC files cannot be converted; open the original
 in its default app. Conversion is limited to 30 seconds and 128 MiB of output.
 A centered spinner and status text appear immediately when opening a document.
 Page changes and view preparation show feedback after 150 ms if still busy.
-Fullscreen can still be exited while loading, and enlarging a cover does not
-start reading.
+You can exit full screen while the document is loading.
 Reader content loads when you open it and is released when you change books.
 Formatted readers run with a memory budget based on available system resources.
 If formatted reading is unavailable, choose **Read as text** or **Open with default app**.
@@ -135,7 +135,7 @@ edition; renaming the extension is not conversion. Each file is sent unchanged,
 without fetching linked HTML resources or removing document protection.
 
 See [Amazon’s supported formats](https://digprjsurvey.amazon.co.uk/csad/help/node/TCUBEdEkbIhK07ysFu)
-and the [file-type legend](https://voltura.github.io/voltura-books/#questions).
+and the [file-type legend](https://books.voltura.se/#questions).
 
 ## Privacy and removal
 

@@ -8,8 +8,8 @@
   <meta property="og:title" content="Voltura Books — Read on your PC. Send to your Kindle.">
   <meta property="og:description" content="A free Windows reader that remembers your place in each book. Read locally or send books to Kindle.">
   <meta property="og:type" content="website">
-  <meta property="og:image" content="https://voltura.github.io/voltura-books/assets/sending-native.png">
-  <link rel="canonical" href="https://voltura.github.io/voltura-books/">
+  <meta property="og:image" content="https://books.voltura.se/assets/sending-native.png">
+  <link rel="canonical" href="https://books.voltura.se/">
   <link rel="icon" href="assets/book.svg" type="image/svg+xml">
   <link rel="stylesheet" href="assets/site.css?v=9">
   <title>Voltura Books — Read on your PC. Send to your Kindle.</title>
@@ -23,7 +23,7 @@
   <main id="main">
     <section class="wrap hero">
       <div class="intro">
-        <p class="eyebrow"><span class="dot"></span> Voltura Books 0.1.8</p>
+        <p class="eyebrow"><span class="dot"></span> Voltura Books 0.1.10</p>
         <h1>Read on your PC.<br><em>Send to your Kindle.</em></h1>
         <p class="lead">Double-click a book to read it. Voltura Books remembers your place in each book, even after you restart the app. Send a book to Kindle with a right-click in Windows Explorer.</p>
         <div class="actions"><a class="button primary" href="https://github.com/voltura/voltura-books/releases"><svg class="windows-icon" width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" focusable="false"><path d="M0 0h9v9H0zM11 0h9v9h-9zM0 11h9v9H0zM11 11h9v9h-9z"/></svg>Get Voltura Books <span aria-hidden="true">↓</span></a><a class="button secondary" href="#how-it-works">See how it works <span aria-hidden="true">→</span></a></div>
@@ -54,7 +54,7 @@
       </figure>
       <div class="reader-features">
         <article><h3>Books, documents, pictures</h3><p>Read EPUB, PDF, DOC, DOCX, RTF, TXT, and HTML files. View JPEG, PNG, GIF, and BMP images. Word documents show supported formatting, tables, and embedded pictures without Word or LibreOffice.</p></article>
-        <article><h3>Room to read</h3><p>Maximize the window and drag the divider to give the book more room. Browse books remembers your layout. Press <kbd>F11</kbd> for full screen and <kbd>Esc</kbd> to return.</p></article>
+        <article><h3>Room to read</h3><p>Maximize the window and drag the divider to give the book more room. Browse books remembers your layout. Press <kbd>F11</kbd> to read full screen from your last page and <kbd>Esc</kbd> to return.</p></article>
         <article><h3>Faster previews</h3><p>Switch between books without waiting for recent covers to load again. When you read a PDF, the app keeps it open and prepares the next page as you go.</p></article>
       </div>
       <p class="reader-note">Select a book and press <kbd>Enter</kbd> or double-click it. PDFs and pictures open in full screen. Use the arrow keys to turn pages. <a href="#reader-formats">Supported formats and reading requirements</a>.</p>
@@ -79,7 +79,7 @@
       <div class="section-heading"><p class="eyebrow">Common questions</p><h2>A little help getting started.</h2></div>
       <div class="questions">
         <details><summary>Can I use it just as a reader or image viewer?</summary><p>Yes. Open <strong>Voltura Books - Browse books</strong> from Start. You don’t need a Kindle, email settings, or a Voltura account to read local files and view images. Reading and fullscreen previews never send emails.</p></details>
-        <details id="reading-position"><summary>How do I continue where I left off?</summary><p>Open the same file again. Voltura Books remembers the page in a PDF, the passage in an EPUB and the reading position in Word, HTML, RTF and text documents. If the layout changes, you may land a little above or below the original line.</p><p>Positions stay on this PC and don’t sync to Kindle. Moving, renaming or editing a file can reset its position. To clear all saved positions, close Voltura Books and delete <code>%LOCALAPPDATA%\Voltura Books\positions.ini</code>.</p></details>
+        <details id="reading-position"><summary>How do I continue where I left off?</summary><p>Select your book, then choose <strong>Read</strong> or <strong>Full screen</strong>. Both take you back to your saved position, even after switching books or restarting the app. Voltura Books remembers the page in a PDF, the passage in an EPUB and the reading position in Word, HTML, RTF and text documents. If the layout changes, you may land a little above or below the original line.</p><p>To begin again, hover near the left edge while reading. Choose <strong>Return to start</strong> above the previous-page arrow. This resets your place in that book only.</p><p>Positions stay on this PC and don’t sync to Kindle. Moving, renaming or editing a file can reset its position. To clear all saved positions, close Voltura Books and delete <code>%LOCALAPPDATA%\Voltura Books\positions.ini</code>.</p></details>
         <details id="reader-formats"><summary>Which files can I read and view?</summary><p>The built-in reader supports EPUB, PDF, Word 97–2003 DOC, DOCX, RTF, TXT, and HTML/HTM. The image viewer supports JPEG, PNG, GIF, and BMP; animated GIFs show their first frame. Supported document formatting and embedded images are preserved, though layout can differ from the original app. Word navigation moves by a screenful.</p><p>EPUB, HTML, DOC, and DOCX reading use Microsoft Edge WebView2, normally included with Windows 11. DOC conversion also uses .NET Framework 4.8, included with Windows 11. Word and LibreOffice are not required. Where available, choose <strong>Read as text</strong> if formatted reading fails, or <strong>Open with default app</strong>.</p><p>Protected or encrypted books, password-protected PDFs, and older or damaged DOC files aren’t supported by the built-in reader. Book scripts, external links, and remote resources are blocked. HTML displays embedded content without loading companion files.</p></details>
         <details id="kindle-email"><summary>Where do I find my Kindle email?</summary><p>Visit Amazon’s <a href="https://www.amazon.com/hz/mycd/myx">Content and Devices</a> settings to find your Kindle’s Send-to-Kindle email address. In Personal Document Settings, add your sender email to the Approved Personal Document E-mail List.</p></details>
         <details><summary>Which books can I send?</summary><p>EPUB books, PDF files, Word documents, and several other common formats. Choose one or several. Each file can be up to 50 MB; your email service may have a smaller limit. Password-protected or copy-protected documents may not work.</p></details>

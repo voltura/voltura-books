@@ -29,7 +29,8 @@ int wmain(int argc,wchar_t** argv){
             state->fallbackChoice=[]{return 0;};
             check(SetWindowSubclass(state->status.handle(),observe,1,reinterpret_cast<DWORD_PTR>(&presented))!=FALSE,"observe hidden popup");
             auto ready=[&]{return pump([&]{return !state->loading;})&&state->active;};
-            reader.select(folder/L"read.txt");reader.navigate(1);
+            reader.select(folder/L"read.txt");
+            if(restoring)reader.fullscreen(true);else reader.navigate(1);
             check(ready(),"open saved text");
             if(!restoring){
                 state->textIndex=1;state->request(0);
@@ -38,10 +39,32 @@ int wmain(int argc,wchar_t** argv){
                 state->textState();
             }
             check(state->textIndex==1&&SendMessageW(state->textView,EM_GETFIRSTVISIBLELINE,0,0)==17,"text chunk and scroll position");
-            reader.select(folder/L"read.rtf");reader.navigate(1);
+            if(restoring){
+                reader.fullscreen(false);
+                reader.select(folder/L"read.pdf");reader.select(folder/L"read.txt");
+                state->key(VK_LEFT);
+                check(ready()&&state->textIndex==1,"left arrow from preview resumes after switch");
+                state->hover(1,150);
+                RECT prev{},start{},intersection{};
+                GetWindowRect(state->buttons[0],&prev);GetWindowRect(state->buttons[3],&start);
+                check(state->can(3)&&!IsRectEmpty(&start)&&!IntersectRect(&intersection,&prev,&start),"start and previous hit areas separate");
+                SendMessageW(state->host,WM_COMMAND,IDC_READER_START,0);
+                check(ready()&&state->atStart&&!state->can(3)&&state->textIndex==0,"TXT return to first chunk");
+                reader.select(folder/L"read.pdf");reader.select(folder/L"read.txt");state->key(VK_RIGHT);
+                check(ready()&&state->atStart,"TXT start persisted");
+                state->textIndex=1;state->request(0);
+                check(ready()&&state->textIndex==1,"prepare a new location before previewing");
+            }
+            reader.select(folder/L"read.rtf");
+            if(restoring)reader.fullscreen(true);else reader.navigate(1);
             check(ready(),"open saved RTF");
             if(!restoring){reader.navigate(1);check(ready(),"next RTF page");}
             check(state->rtfAnchor>0,"RTF restored past first page");
+            if(restoring){
+                SendMessageW(state->host,WM_COMMAND,IDC_READER_START,0);
+                check(ready()&&state->atStart&&state->rtfAnchor==0,"RTF return to start");
+                reader.fullscreen(false);
+            }
             reader.select(folder/L"read.txt"); // Preview alone must not replace its position.
             reader.select(folder/L"read.pdf");reader.previewReady(3,true);
             if(restoring)reader.fullscreen(true);
@@ -53,8 +76,8 @@ int wmain(int argc,wchar_t** argv){
                 reader.navigate(1);check(ready()&&state->page==1,"same name in different directory");
                 reader.select(folder/L"read.pdf");reader.previewReady(3,true);
                 reader.navigate(1);check(ready()&&state->page==2,"inline resume on switching back");
-                reader.navigate(-1);check(ready(),"previous page");
-                reader.navigate(-1);
+                SendMessageW(state->host,WM_COMMAND,IDC_READER_START,0);
+                check(!state->active&&state->page==0&&!state->can(3),"PDF start returns to first page");
                 reader.select(folder/L"read.txt");reader.navigate(1);
                 check(ready()&&state->textIndex==1,"preview left saved text intact");
                 reader.select(folder/L"read.pdf");reader.previewReady(3,true);reader.fullscreen(true);
@@ -109,7 +132,7 @@ int wmain(int argc,wchar_t** argv){
         reader.select(folder/L"read.txt");check(!state->activity.finish(operation)&&!state->loading,"selection cancels DOC conversion identity");
         state->beginLoading(books::ReaderOperation::Page);state->failure();check(!state->loading&&!state->activity.visible(GetTickCount64()),"failure clears status before recovery");
         reader.select(folder/L"image.png");reader.previewReady(0,true);reader.imageLoading(10);reader.imageLoading(11);reader.imageLoaded(10);check(state->loading,"stale image decode ignored");reader.imageLoaded(11);check(!state->loading,"current image decode completes");
-        reader.select(folder/L"read.txt");reader.fullscreen(true);check(!state->loading&&!state->active,"cover fullscreen does not open reader");
+        reader.select(folder/L"read.txt");reader.fullscreen(true);check(pump([&]{return !state->loading;})&&state->active,"fullscreen starts reading directly");
         check(!IsWindowVisible(parent)&&!IsWindowVisible(status)&&!statusShown&&GetForegroundWindow()==foreground,"desktop remains untouched throughout loading");
         RemoveWindowSubclass(status,statusObserver,99);
     }

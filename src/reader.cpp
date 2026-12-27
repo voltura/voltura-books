@@ -102,7 +102,8 @@ const wchar_t* mime(const std::string& name) {
 }
 }
 struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
-    HWND dialog{},cover{},host{},webHost{},buttons[3]{},tooltip{},fullscreenNotice{};
+    static constexpr int buttonCount=IDC_READER_START-IDC_READER_PREVIOUS+1;
+    HWND dialog{},cover{},host{},webHost{},buttons[buttonCount]{},tooltip{},fullscreenNotice{};
     int lastHoverX=-1,lastHoverY=-1;
     bool pointerInHost=false;
     bool hoverSuppressed=false;
@@ -228,7 +229,7 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         if(msg==WM_LBUTTONDOWN){SetFocus(window);return 0;}
         if(msg==WM_GETDLGCODE)return DLGC_WANTARROWS|DLGC_WANTCHARS|DLGC_WANTTAB|(wp==VK_RETURN?DLGC_WANTMESSAGE:0);
         if(msg==WM_KEYDOWN){if(self->key(static_cast<UINT>(wp)))return 0;}
-        if(msg==WM_COMMAND){int id=LOWORD(wp);if(id==IDC_READER_PREVIOUS)self->navigate(-1);if(id==IDC_READER_NEXT)self->navigate(1);if(id==IDC_READER_FULLSCREEN&&self->can(2))self->toggle();return 0;}
+        if(msg==WM_COMMAND){int id=LOWORD(wp);if(id==IDC_READER_START)self->returnToStart();if(id==IDC_READER_PREVIOUS)self->navigate(-1);if(id==IDC_READER_NEXT)self->navigate(1);if(id==IDC_READER_FULLSCREEN&&self->can(2))self->toggle();return 0;}
         return DefWindowProcW(window,msg,wp,lp);
     }
     static LRESULT CALLBACK coverProc(HWND window,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
@@ -247,7 +248,7 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         if(msg==WM_KEYDOWN&&wp!=VK_TAB&&self->key(static_cast<UINT>(wp)))return 0;
         if(msg==WM_GETDLGCODE)return DLGC_WANTARROWS|DLGC_WANTCHARS|DLGC_WANTMESSAGE;
         if(msg==WM_KEYDOWN&&(wp==VK_RETURN||wp==VK_SPACE)){SendMessageW(self->host,WM_COMMAND,GetDlgCtrlID(window),0);return 0;}
-        if(msg==WM_KEYDOWN&&wp==VK_TAB){int current=GetDlgCtrlID(window)-IDC_READER_PREVIOUS;int delta=GetKeyState(VK_SHIFT)<0?-1:1;for(int i=current+delta;i>=0&&i<3;i+=delta)if(self->can(i)){ShowWindow(self->buttons[i],SW_SHOW);SetFocus(self->buttons[i]);return 0;}SetFocus(self->isFull?self->host:GetNextDlgTabItem(self->dialog,self->cover,delta<0));return 0;}
+        if(msg==WM_KEYDOWN&&wp==VK_TAB){int current=GetDlgCtrlID(window)-IDC_READER_PREVIOUS;int delta=GetKeyState(VK_SHIFT)<0?-1:1;for(int i=current+delta;i>=0&&i<buttonCount;i+=delta)if(self->can(i)){ShowWindow(self->buttons[i],SW_SHOW);SetFocus(self->buttons[i]);return 0;}SetFocus(self->isFull?self->host:GetNextDlgTabItem(self->dialog,self->cover,delta<0));return 0;}
         if(msg==WM_MOUSEMOVE){POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};MapWindowPoints(window,self->host,&p,1);self->hover(p.x,p.y);TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,window,0};TrackMouseEvent(&track);}
         if(msg==WM_MOUSELEAVE){self->pointerInHost=false;self->hover(-1,-1);}
         return DefSubclassProc(window,msg,wp,lp);
@@ -308,14 +309,22 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         SetLayeredWindowAttributes(fullscreenNotice,0,245,LWA_ALPHA);
         SetWindowSubclass(fullscreenNotice,noticeProc,1,0);
         tooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP,0,0,0,0,dialog,nullptr,type.hInstance,nullptr);
-        for(int i=0;i<3;++i){buttons[i]=CreateWindowExW(0,L"Button",i==0?L"Previous page":i==1?L"Next page":L"Fullscreen (F11)",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,0,0,0,0,host,reinterpret_cast<HMENU>(static_cast<INT_PTR>(i+IDC_READER_PREVIOUS)),type.hInstance,nullptr);SetWindowSubclass(buttons[i],buttonProc,1,reinterpret_cast<DWORD_PTR>(this));TOOLINFOW tool{sizeof(tool)};tool.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tool.hwnd=dialog;tool.uId=reinterpret_cast<UINT_PTR>(buttons[i]);tool.lpszText=const_cast<LPWSTR>(i==0?L"Previous page":i==1?L"Next page":L"Toggle fullscreen (F11, Esc to exit)");SendMessageW(tooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&tool));}
+        constexpr const wchar_t* labels[]={L"Previous page",L"Next page",L"Fullscreen (F11)",L"Return to start"};
+        for(int i=0;i<buttonCount;++i){
+            buttons[i]=CreateWindowExW(0,L"Button",labels[i],WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,0,0,0,0,host,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(i+IDC_READER_PREVIOUS)),type.hInstance,nullptr);
+            SetWindowSubclass(buttons[i],buttonProc,1,reinterpret_cast<DWORD_PTR>(this));
+            TOOLINFOW tool{sizeof(tool)};tool.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tool.hwnd=dialog;
+            tool.uId=reinterpret_cast<UINT_PTR>(buttons[i]);tool.lpszText=const_cast<LPWSTR>(labels[i]);
+            SendMessageW(tooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&tool));
+        }
         SetWindowLongPtrW(cover,GWL_STYLE,GetWindowLongPtrW(cover,GWL_STYLE)|WS_TABSTOP|SS_NOTIFY);
         // Keep the existing preview above WebView2 while it lays out its opening
         // section. A visible controller is required for EPUB.js animation frames.
         SetWindowLongPtrW(cover,GWL_EXSTYLE,GetWindowLongPtrW(cover,GWL_EXSTYLE)|WS_EX_LAYERED);
         SetLayeredWindowAttributes(cover,0,255,LWA_ALPHA);
         // Layered child windows blend over native covers and WebView2 alike.
-        for(int i=0;i<3;++i){SetWindowLongPtrW(buttons[i],GWL_EXSTYLE,GetWindowLongPtrW(buttons[i],GWL_EXSTYLE)|WS_EX_LAYERED);SetLayeredWindowAttributes(buttons[i],0,i==2?255:160,LWA_ALPHA);}
+        for(int i=0;i<buttonCount;++i){SetWindowLongPtrW(buttons[i],GWL_EXSTYLE,GetWindowLongPtrW(buttons[i],GWL_EXSTYLE)|WS_EX_LAYERED);SetLayeredWindowAttributes(buttons[i],0,i==2?255:i==3?220:160,LWA_ALPHA);}
         SetWindowTheme(tooltip,L"",L"");
         SetWindowSubclass(cover,coverProc,71,reinterpret_cast<DWORD_PTR>(this));
         status.init(dialog,cover);
@@ -414,7 +423,15 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         resize();
         refreshHover();
     }
-    bool can(int i)const {return i==0?active&&(epub||plainText||rtf||html||docx||page>0):i==1?available&&!loading&&(!active||!atEnd):active||isFull||(!failed&&(available||pages>0||imageReady));}
+    bool can(int i)const {
+        switch(i){
+        case 0:return active&&(epub||plainText||rtf||html||docx||page>0);
+        case 1:return available&&!loading&&(!active||!atEnd);
+        case 2:return active||isFull||(!failed&&(available||pages>0||imageReady));
+        case 3:return active&&!loading&&(pdf?page>0:!atStart);
+        default:return false;
+        }
+    }
     int edgeWidth()const {RECT r{};GetClientRect(host,&r);return (std::max)(1,static_cast<int>(r.right)/5);}
     void hover(int x,int y) {
         if(x>=0&&y>=0){lastHoverX=x;lastHoverY=y;pointerInHost=true;hoverSuppressed=false;}
@@ -425,16 +442,35 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
         SendMessageW(tooltip,TTM_SETTIPBKCOLOR,dark?RGB(48,48,48):RGB(244,244,244),0);
         SendMessageW(tooltip,TTM_SETTIPTEXTCOLOR,dark?RGB(245,245,245):RGB(35,35,35),0);
         POINT cursor{};GetCursorPos(&cursor);
-        for(int i=0;i<3;++i){RECT button{};GetWindowRect(buttons[i],&button);bool overButton=IsWindowVisible(buttons[i])&&PtInRect(&button,cursor);bool inside=x>=0&&x<r.right&&y>=0&&y<r.bottom;bool fullCorner=can(2)&&x>=r.right-top&&y<top;bool nearEdge=inside&&(i==0?x<edge:i==1?x>=r.right-edge&&!fullCorner:fullCorner);ShowWindow(buttons[i],can(i)&&(nearEdge||(!inside&&(overButton||GetFocus()==buttons[i])))?SW_SHOW:SW_HIDE);}
+        bool inside=x>=0&&x<r.right&&y>=0&&y<r.bottom;
+        bool fullCorner=can(2)&&x>=r.right-top&&y<top;
+        // A mouse-leave from the document also fires when entering either
+        // overlay. Keep both left controls up while moving between them.
+        POINT local=cursor;ScreenToClient(host,&local);
+        bool overLeft=!inside&&!hoverSuppressed&&PtInRect(&r,local)&&local.x<edge&&
+            (IsWindowVisible(buttons[0])||IsWindowVisible(buttons[3]));
+        for(int i=0;i<buttonCount;++i){
+            RECT button{};GetWindowRect(buttons[i],&button);
+            bool overButton=IsWindowVisible(buttons[i])&&PtInRect(&button,cursor);
+            bool nearEdge=(i==0||i==3)?((inside&&x<edge)||overLeft):
+                inside&&(i==1?x>=r.right-edge&&!fullCorner:fullCorner);
+            ShowWindow(buttons[i],can(i)&&(nearEdge||(!inside&&(overButton||GetFocus()==buttons[i])))?SW_SHOW:SW_HIDE);
+        }
         if(x>=0&&y>=0)SetTimer(host,1,1800,nullptr);
     }
     void drawButton(const DRAWITEMSTRUCT& draw) {
         auto dc=draw.hDC;auto r=draw.rcItem;bool dark=usesDarkTheme(dialog);
         bool navigation=draw.CtlID!=IDC_READER_FULLSCREEN;
         auto brush=CreateSolidBrush(navigation?RGB(0,120,215):dark?RGB(48,48,48):RGB(244,244,244));FillRect(dc,&r,brush);DeleteObject(brush);
-        auto pen=CreatePen(PS_SOLID,MulDiv(navigation?6:2,GetDpiForWindow(dialog),96),navigation||dark?RGB(255,255,255):RGB(35,35,35));auto previous=SelectObject(dc,pen);
+        auto pen=CreatePen(PS_SOLID,MulDiv(draw.CtlID==IDC_READER_START?3:navigation?6:2,GetDpiForWindow(dialog),96),navigation||dark?RGB(255,255,255):RGB(35,35,35));auto previous=SelectObject(dc,pen);
         int cx=(r.left+r.right)/2,cy=(r.top+r.bottom)/2,d=navigation?(std::min)(static_cast<int>(r.right-r.left)/3,MulDiv(32,GetDpiForWindow(dialog),96)):MulDiv(6,GetDpiForWindow(dialog),96);
         if(draw.CtlID==IDC_READER_FULLSCREEN)drawFullscreenIcon(dc,r,GetDpiForWindow(dialog),dark?RGB(255,255,255):RGB(35,35,35));
+        else if(draw.CtlID==IDC_READER_START){
+            // First-page glyph, a left chevron against a vertical stop.
+            d=(std::min)({int(r.right/4),int(r.bottom/4),MulDiv(10,GetDpiForWindow(dialog),96)});
+            MoveToEx(dc,cx-d,cy-d,nullptr);LineTo(dc,cx-d,cy+d);
+            MoveToEx(dc,cx+d,cy-d,nullptr);LineTo(dc,cx,cy);LineTo(dc,cx+d,cy+d);
+        }
         else {int direction=draw.CtlID==IDC_READER_PREVIOUS?-1:1;MoveToEx(dc,cx-direction*d/2,cy-d,nullptr);LineTo(dc,cx+direction*d/2,cy);LineTo(dc,cx-direction*d/2,cy+d);}
         SelectObject(dc,previous);DeleteObject(pen);if(draw.itemState&ODS_FOCUS)drawKeyboardFocus(draw.hwndItem,dc,r,navigation);
     }
@@ -455,7 +491,11 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
             SendMessageW(textView,EM_LINESCROLL,0,SendMessageW(textView,EM_LINEFROMCHAR,anchor,0)-SendMessageW(textView,EM_GETFIRSTVISIBLELINE,0,0));textState();
         }
         int edge=edgeWidth(),top=MulDiv(40,GetDpiForWindow(dialog),96),offsetX=active?0:r.left,offsetY=active?0:r.top;
-        for(int i=0;i<3;++i)SetWindowPos(buttons[i],HWND_TOP,offsetX+(i==0?0:client.right-(i==2?top:edge)),offsetY,i==2?top:edge,i==2?top:client.bottom,SWP_NOACTIVATE);
+        const int startHeight=(std::min)(int(client.bottom/4),MulDiv(48,GetDpiForWindow(dialog),96));
+        SetWindowPos(buttons[0],HWND_TOP,offsetX,offsetY+startHeight,edge,client.bottom-startHeight,SWP_NOACTIVATE);
+        SetWindowPos(buttons[1],HWND_TOP,offsetX+client.right-edge,offsetY,edge,client.bottom,SWP_NOACTIVATE);
+        SetWindowPos(buttons[2],HWND_TOP,offsetX+client.right-top,offsetY,top,top,SWP_NOACTIVATE);
+        SetWindowPos(buttons[3],HWND_TOP,offsetX,offsetY,edge,startHeight,SWP_NOACTIVATE);
         int margin=MulDiv(16,GetDpiForWindow(dialog),96),noticeWidth=(std::max)(1,(std::min)(static_cast<int>(client.right)-2*margin,MulDiv(390,GetDpiForWindow(dialog),96)));
         SetWindowPos(fullscreenNotice,HWND_TOP,offsetX+(client.right-noticeWidth)/2,offsetY+margin,noticeWidth,MulDiv(64,GetDpiForWindow(dialog),96),SWP_NOACTIVATE);
         bool changed=webWidth!=client.right||webHeight!=client.bottom;
@@ -469,14 +509,34 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
     }
     bool key(UINT key) {
         updateFocusCues(dialog,true);
-        if(key==VK_TAB){int delta=GetKeyState(VK_SHIFT)<0?-1:1;for(int i=delta<0?2:0;i>=0&&i<3;i+=delta)if(can(i)){ShowWindow(buttons[i],SW_SHOW);SetFocus(buttons[i]);return true;}SetFocus(GetNextDlgTabItem(dialog,cover,delta<0));return true;}
+        if(key==VK_TAB){int delta=GetKeyState(VK_SHIFT)<0?-1:1;for(int i=delta<0?buttonCount-1:0;i>=0&&i<buttonCount;i+=delta)if(can(i)){ShowWindow(buttons[i],SW_SHOW);SetFocus(buttons[i]);return true;}SetFocus(GetNextDlgTabItem(dialog,cover,delta<0));return true;}
         if(rtf&&(key==VK_NEXT||key==VK_DOWN)){navigate(1);return true;}
         if(rtf&&(key==VK_PRIOR||key==VK_UP)){navigate(-1);return true;}
-        if(key==VK_LEFT){navigate(-1);return true;}
+        if(key==VK_LEFT){navigate(active?-1:1);return true;}
         if(key==VK_RIGHT){navigate(1);return true;}
         if(key==VK_F11&&can(2)){toggle();return true;}
         if(key==VK_ESCAPE&&isFull){toggle();return true;}
         return false;
+    }
+    void firstPdfPage(){
+        page=0;remember(L"0");active=false;show();focusContent(cover);
+    }
+    void returnToStart(){
+        if(!can(3))return;
+        if(pdf){firstPdfPage();return;}
+        if(plainText){
+            restoreCharacter=0;textBottom=false;
+            if(textIndex){textIndex=0;request(0);}
+            else{
+                SendMessageW(textView,EM_LINESCROLL,0,-INT_MAX/2);
+                textState();focusContent(textView);
+            }
+        }else if(rtf){
+            rtfBack=false;request(0);
+        }else if(web){
+            controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            webOperation(L"start");
+        }
     }
     void navigate(int direction) {
         if(direction<0&&!active)return;
@@ -506,7 +566,7 @@ struct Reader::Impl:std::enable_shared_from_this<Reader::Impl> {
             else if(direction<0&&atStart){active=false;endLoading();closeWeb();converted.reset();resources.reset();show();focusContent(cover);}
             else if(web){controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);webOperation(direction>0?L"next":L"previous");}
         }else{
-            if(direction<0&&page==1){page=0;remember(L"0");active=false;show();focusContent(cover);}
+            if(direction<0&&page==1)firstPdfPage();
             else request(direction>0?page+1:page-1);
         }
     }
@@ -679,7 +739,7 @@ void Reader::Impl::configureWeb() {
         else if(message==L"key:ArrowRight")self->navigate(1);
         else if(message==L"key:F11")self->key(VK_F11);
         else if(message==L"key:Escape")self->key(VK_ESCAPE);
-        else if(message.starts_with(L"key:Tab")){updateFocusCues(self->dialog,true);for(int i=message.ends_with(L":shift")?2:0;i>=0&&i<3;i+=message.ends_with(L":shift")?-1:1)if(self->can(i)){ShowWindow(self->buttons[i],SW_SHOW);SetFocus(self->buttons[i]);break;}}
+        else if(message.starts_with(L"key:Tab")){updateFocusCues(self->dialog,true);for(int i=message.ends_with(L":shift")?buttonCount-1:0;i>=0&&i<buttonCount;i+=message.ends_with(L":shift")?-1:1)if(self->can(i)){ShowWindow(self->buttons[i],SW_SHOW);SetFocus(self->buttons[i]);break;}}
         return S_OK;
     }).Get(),&event);
     RECT r{};GetClientRect(host,&r);controller->put_Bounds(r);
@@ -696,8 +756,14 @@ void Reader::resize(){impl->resize();}
 void Reader::imageLoading(uint64_t request){if(impl->image){impl->imageRequest=request;impl->beginLoading(ReaderOperation::View);}}
 void Reader::imageLoaded(uint64_t request){if(impl->image&&impl->imageRequest==request)impl->endLoading();}
 void Reader::fullscreen(bool enabled){bool entering=enabled&&!impl->isFull;impl->isFull=enabled;impl->show();if(entering){
-    if(impl->pdf&&!impl->active&&!impl->loading&&impl->resumePending&&impl->pages){
-        if(auto saved=impl->resumePage())impl->request(saved);
+    if(!impl->active&&!impl->loading){
+        // A PDF preview already shows page one. Other document previews are
+        // covers, so enter through the same resume path as Read and Next.
+        if(impl->pdf){
+            if(impl->resumePending&&impl->pages){
+                if(auto saved=impl->resumePage())impl->request(saved);
+            }
+        }else if(!impl->image)impl->navigate(1);
     }
     ShowWindow(impl->fullscreenNotice,SW_SHOWNOACTIVATE);SetTimer(impl->host,3,3500,nullptr);}else if(!enabled){KillTimer(impl->host,3);ShowWindow(impl->fullscreenNotice,SW_HIDE);}}
 bool Reader::reading()const{return impl->active;}

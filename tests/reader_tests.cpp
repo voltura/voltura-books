@@ -188,7 +188,7 @@ int wmain(int argc,wchar_t** argv) {
         for(int i=0;i<150&&!reader->atEnd;++i){auto previous=script(reader->web.Get(),L"locationCfi");reader->navigate(1);CHECK(waitFor([&]{return !reader->loading;}));CHECK(reader->atEnd||script(reader->web.Get(),L"locationCfi")!=previous);}
         CHECK(reader->atEnd&&!reader->can(1));CHECK(script(reader->web.Get(),L"document.querySelector('iframe').contentDocument.body.textContent").find(L"Second chapter")!=std::wstring::npos);
     }
-    reader->select(root/L"fixed.epub");CHECK(waitFor([&]{return !reader->loading;}));SendMessageW(window,WM_COMMAND,IDC_FULLSCREEN_READER,0);CHECK(state.fullscreen&&!reader->active);reader->navigate(1);CHECK(waitFor([&]{return !reader->loading;},30000));CHECK(reader->active&&state.fullscreen);
+    reader->select(root/L"fixed.epub");CHECK(waitFor([&]{return !reader->loading;}));SendMessageW(window,WM_COMMAND,IDC_FULLSCREEN_READER,0);CHECK(state.fullscreen&&reader->loading);CHECK(waitFor([&]{return !reader->loading;},30000));CHECK(reader->active&&state.fullscreen);
     if(reader->active){CHECK(script(reader->web.Get(),L"rendition.layout().name")==L"\"pre-paginated\"");reader->key(VK_ESCAPE);CHECK(!state.fullscreen&&reader->active);}
     reader->select(root/L"book.epub");CHECK(waitFor([&]{return !reader->loading;}));
     SetEnvironmentVariableW(L"WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",L"C:\\VolturaBooksMissingRuntimeForTest");reader->navigate(1);CHECK(waitFor([&]{return !reader->loading;}));CHECK(reader->failed&&!reader->active);SetEnvironmentVariableW(L"WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",nullptr);
@@ -354,13 +354,23 @@ int wmain(int argc,wchar_t** argv) {
         CHECK(first!=before);
         CHECK(!reader->atStart);
         reader->select(root/L"single.pdf");
-        opened=open();CHECK(opened);if(!opened)continue;
+        reader->select(root/name);
+        SendMessageW(window,WM_COMMAND,IDC_FULLSCREEN_READER,0);
+        CHECK(state.fullscreen);
+        CHECK(waitFor([&]{return !reader->loading;},30000)&&reader->active);
+        reader->key(VK_ESCAPE);
+        CHECK(waitFor([&]{return !reader->loading;},30000));
+        CHECK(!state.fullscreen);
+        if(!reader->web)continue;
         CHECK(!reader->atStart);
         if(reader->epub){
             CHECK(script(reader->web.Get(),location)==before);
-            reader->navigate(-1);
+            reader->hover(2,100);
+            CHECK(IsWindowVisible(reader->buttons[0])&&IsWindowVisible(reader->buttons[3]));
+            SendMessageW(reader->buttons[3],BM_CLICK,0,0);
             CHECK(waitFor([&]{return !reader->loading;}));
             CHECK(reader->active&&reader->atStart&&reader->web&&script(reader->web.Get(),location)==first);
+            CHECK(!IsWindowVisible(reader->buttons[3]));
         }
         else CHECK(script(reader->web.Get(),(std::wstring(L"Math.abs(")+location+L"-"+before+L")<2").c_str())==L"true");
     }

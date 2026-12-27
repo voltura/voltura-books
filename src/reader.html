@@ -254,6 +254,18 @@ async function openBook(url,coverUrl) {
     send('ready');
   } catch(error) { fail(); }
 }
+async function returnToStart(){
+  if(htmlFrame){
+    const doc=htmlFrame.contentDocument;
+    htmlAnchor=null;
+    doc.scrollingElement.scrollTo({top:0,left:0,behavior:'instant'});
+    htmlState();
+  }else{
+    // Match normal opening, including EPUBs with a duplicate cover section.
+    updateAnchor=true;
+    await rendition.display(firstReadingIndex);
+  }
+}
 async function turn(direction) {
   if(htmlFrame){htmlFrame.contentWindow.scrollBy(0,direction*Math.max(1,htmlFrame.clientHeight-24));htmlState();return;}
   if(!rendition) throw new Error('Reader unavailable');
@@ -298,10 +310,20 @@ function operation(id,command){
   operations=operations.then(async()=>{
     try{
       if(command==='resize')await resizeReader();
+      else if(command==='start')await returnToStart();
       else if(command==='next'||command==='previous')await turn(command==='next'?1:-1);
       else throw new Error('Unknown operation');
       await contentReady(htmlFrame?[htmlFrame.contentDocument]:rendition.getContents().map(content=>content.document));
       if(htmlFrame)htmlState();
+      else if(command!=='resize'&&epubReady){
+        // A relocation can arrive before the new chapter finishes layout.
+        // Confirm the visible page before acknowledging the turn to Windows.
+        const current=rendition.currentLocation();
+        if(current?.start?.cfi&&(updateAnchor||anchorCfi!==current.start.cfi)){
+          updateAnchor=true;
+          report(current);
+        }
+      }
       busy=false;send('done:'+id);
     }catch{busy=false;send('failed:'+id);}
   });
@@ -313,7 +335,7 @@ chrome.webview.addEventListener('message',async event=>{
   else if(message==='open-html')openHtml();
   else if(message==='open-docx')await openDocx();
   else if(message.startsWith('open:')) await openBook(...message.slice(5).split('\n'));
-  else if(message.startsWith('op:')){const match=/^op:([0-9]+):(next|previous|resize)$/.exec(message);if(match)operation(match[1],match[2]);}
+  else if(message.startsWith('op:')){const match=/^op:([0-9]+):(next|previous|resize|start)$/.exec(message);if(match)operation(match[1],match[2]);}
 });
 send('host-ready');
 </script></body></html>

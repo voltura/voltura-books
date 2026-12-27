@@ -32,14 +32,14 @@ set(CURL_ZSTD OFF CACHE BOOL "" FORCE)
 set(USE_LIBIDN2 OFF CACHE BOOL "" FORCE)
 set(USE_NGHTTP2 OFF CACHE BOOL "" FORCE)
 set(CURL_USE_LIBPSL OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(curl URL https://curl.se/download/curl-8.22.0.tar.xz
-  URL_HASH SHA256=f7ef3ae8a22e521f289803fe93543eb64c329b58aa73a9e224dfd915a2a5f4f7)
+FetchContent_Declare(curl URL https://curl.se/download/curl-8.24.0.tar.gz
+  URL_HASH SHA256=879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4)
 FetchContent_MakeAvailable(curl)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(INSTALL_PROJECT OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(miniz URL https://github.com/richgel999/miniz/archive/refs/tags/3.1.0.tar.gz
-  URL_HASH SHA256=09569fc19d060ac9f5999ba9356728c2494ebe6a24ac0eb0a6b6ae3d396cfea6)
+FetchContent_Declare(miniz URL https://github.com/richgel999/miniz/archive/refs/tags/3.1.2.tar.gz
+  URL_HASH SHA256=98468f8924934b723276680f85238b6c78bf1f8b49b4459cc9b7214a20e2e9fb)
 FetchContent_MakeAvailable(miniz)
 add_library(books_cover src/cover.cpp)
 target_include_directories(books_cover PUBLIC src)

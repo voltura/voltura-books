@@ -16,7 +16,7 @@
 ./scripts/build-installer.ps1 -SkipBuild
 ```
 
-The default build compiles and creates `dist/`; it does not run tests. CMake downloads checksum-pinned libcurl and miniz source archives. The app uses C++20 and Win32; TLS uses Windows Schannel. The installer is `dist/VolturaBooks-Setup.exe`. It registers the Explorer action and Start menu shortcuts for the current user, plus removal through Windows Installed apps. Builds do not install automatically. An unpacked package can be installed with `install.ps1`.
+The default build compiles and creates `dist/`; it does not run tests. CMake downloads checksum-pinned libcurl 8.24.0 and miniz 3.1.2 source archives. The app uses C++20 and Win32; TLS uses Windows Schannel. The installer is `dist/VolturaBooks-Setup.exe`. It registers the Explorer action and Start menu shortcuts for the current user, plus removal through Windows Installed apps. Builds do not install automatically. An unpacked package can be installed with `install.ps1`.
 
 Settings and credentials are not packaged. Windows executables are unsigned. CMake generates THIRD-PARTY-NOTICES.txt from the statically linked dependency licenses and includes it in the package.
 
@@ -66,7 +66,7 @@ The SMTP fixture uses loopback servers and temporary certificates. It checks att
 python -m http.server 8080 --directory docs
 ```
 
-Open http://localhost:8080. The site is plain HTML and CSS without external fonts or JavaScript dependencies. GitHub Pages uses the manual **Deploy website** workflow. The build workflow is also manual; pushing does not run either workflow.
+Open http://localhost:8080. The site is plain HTML and CSS without external fonts or JavaScript dependencies. GitHub Pages publishes the `docs/` folder from `main` to https://books.voltura.se/. The **Build and test** workflow runs manually.
 
 ## Commands
 
@@ -112,8 +112,8 @@ About's Check for updates action contacts GitHub and downloads a newer stable re
 
 libcurl and miniz are statically linked. The app uses Windows Imaging Component, XmlLite, Credential Manager, DNS, WinHTTP and Windows cryptography APIs. Dependabot maintains existing GitHub Action references; checksum-pinned CMake source dependencies are updated manually.
 
-The reader adds checksum-pinned WebView2 SDK 1.0.4191.47 (static loader), EPUB.js
-0.3.93, JSZip 3.10.1, and docx-preview 0.4.0 (Apache-2.0). CMake embeds the reader HTML and JavaScript in each native
+The reader adds checksum-pinned WebView2 SDK 1.0.4443.33 (static loader), EPUB.js
+0.3.93, JSZip 3.10.2, and docx-preview 0.4.1 (Apache-2.0). CMake embeds the reader HTML and JavaScript in each native
 executable; no Node.js, local web server or loose reader assets are needed at runtime.
 The shared Evergreen WebView2 Runtime is required for EPUB, HTML, and DOCX reading. Reader
 cache data lives under local app data in `Voltura Books/Reader` and is removed on
@@ -200,8 +200,7 @@ page/view feedback is delayed 150 ms without a minimum display time. Document,
 worker, and bridge operation identities reject stale completions. The browser
 acknowledges after layout, fonts, images, and paint opportunities. Ordinary
 scrolling has no status operation. The progress spinner remains active for the
-duration of work; high contrast uses system colors. Fullscreen cover enlargement
-does not read.
+duration of work; high contrast uses system colors. Entering full screen from a document preview opens the saved reading position. Image previews stay in the image viewer.
 
 Targeted non-UI checks:
 

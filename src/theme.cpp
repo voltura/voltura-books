@@ -377,7 +377,7 @@ void paintButton(NMCUSTOMDRAW* draw, const Theme& t) {
     RestoreDC(draw->hdc,saved);
 }
 LRESULT CALLBACK buttonProc(HWND window,UINT message,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR) {
-    if(GetDlgCtrlID(window)<IDC_READER_PREVIOUS || GetDlgCtrlID(window)>IDC_READER_FULLSCREEN)trackHover(window,message,wp,lp);
+    if(GetDlgCtrlID(window)<IDC_READER_PREVIOUS || GetDlgCtrlID(window)>IDC_READER_START)trackHover(window,message,wp,lp);
     // Owner-drawn controls (including reader overlays) supply their own visuals.
     if((GetWindowLongPtrW(window,GWL_STYLE)&BS_TYPEMASK)==BS_OWNERDRAW)
         return DefSubclassProc(window,message,wp,lp);

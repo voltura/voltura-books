@@ -214,6 +214,13 @@ void updateHotItem(HWND list,bool clear=false) {
 }
 LRESULT CALLBACK hoverItemsProc(HWND list,UINT message,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR) {
     if(message==WM_GETDLGCODE&&wp==VK_RETURN)return DLGC_WANTMESSAGE;
+    // Horizontal arrows start reading from the one-column list. In tile
+    // view those keys move the selection, so leave them with the grid.
+    if(message==WM_KEYDOWN&&GetDlgCtrlID(list)==IDC_FILE_LIST&&(wp==VK_LEFT||wp==VK_RIGHT)
+       &&!(GetKeyState(VK_CONTROL)&0x8000)&&!(GetKeyState(VK_SHIFT)&0x8000)){
+        if(!(lp&(1LL<<30)))SendMessageW(GetParent(list),WM_COMMAND,IDC_READ_BOOK,0);
+        return 0;
+    }
     if(message==WM_KEYDOWN&&wp==VK_RETURN){
         if(lp&(1LL<<30))return 0;
         SendMessageW(GetParent(list),WM_COMMAND,IDC_READ_BOOK,0);
@@ -255,7 +262,7 @@ void limitSelection(HWND window) {
 }
 void resizePreview(HWND window,Browser& state);
 void toggleFullscreen(HWND window,Browser& state) {
-    if(!state.reader || (!state.fullscreen&&!state.reader->canFullscreen()))return;
+    if(!state.reader || (!state.fullscreen&&(state.hydrating||needsDownload(state,state.current)||!state.reader->canFullscreen())))return;
     auto cover=GetDlgItem(window,IDC_COVER);
     if(!state.fullscreen){
         state.savedDpi=GetDpiForWindow(window);GetWindowPlacement(window,&state.placement);
@@ -1181,8 +1188,8 @@ INT_PTR CALLBACK proc(HWND window,UINT message,WPARAM wp,LPARAM lp) {
             { std::lock_guard lock(state->scanWorker->mutex); state->scanWorker->stop=true; ++state->scanWorker->generation; state->scanWorker->window=nullptr; state->scanWorker->updates.clear(); }
             DestroyWindow(state->tooltip);state->tooltip=nullptr;state->reader.reset();return TRUE;
         }
-        if(message==WM_COMMAND&&LOWORD(wp)>=IDC_READER_PREVIOUS&&LOWORD(wp)<=IDC_READER_FULLSCREEN&&state->reader){SendMessageW(state->reader->window(),WM_COMMAND,wp,lp);return TRUE;}
-        if(message==WM_DRAWITEM&&wp>=IDC_READER_PREVIOUS&&wp<=IDC_READER_FULLSCREEN&&state->reader){SendMessageW(state->reader->window(),message,wp,lp);return TRUE;}
+        if(message==WM_COMMAND&&LOWORD(wp)>=IDC_READER_PREVIOUS&&LOWORD(wp)<=IDC_READER_START&&state->reader){SendMessageW(state->reader->window(),WM_COMMAND,wp,lp);return TRUE;}
+        if(message==WM_DRAWITEM&&wp>=IDC_READER_PREVIOUS&&wp<=IDC_READER_START&&state->reader){SendMessageW(state->reader->window(),message,wp,lp);return TRUE;}
         if(message==WM_COMMAND&&LOWORD(wp)==IDCANCEL&&state->fullscreen){toggleFullscreen(window,*state);return TRUE;}
         if(message==WM_SIZE&&state->fullscreen&&state->reader){RECT r{};GetClientRect(window,&r);SetWindowPos(GetDlgItem(window,IDC_COVER),nullptr,0,0,r.right,r.bottom,SWP_NOZORDER|SWP_NOACTIVATE);state->reader->resize();return TRUE;}
         if(message==WM_SIZE){
