@@ -32,7 +32,7 @@ python tests/cover_fixture.py
 ```
 
 Run only checks relevant to the change. `-Test` accepts named non-UI checks, not
-an implicit full suite. Available names are `core`, `drop`, `mail_setup`,
+an implicit full suite. Available names are `regressions`, `core`, `drop`, `mail_setup`,
 `settings_cleanup`, `settings_layout`, `history`, `rtf_fit`, `docx_text`, `doc_conversion`,
 `doc_format`, `reader_loading`, `reader_bridge`, `reader_native_loading`, and `instance_forwarding`; pass only relevant names
 (for example, `-Test core,drop`). `-SkipTests` remains accepted for compatibility.
@@ -53,6 +53,8 @@ use `all` only when validating the entire reader. These tests open windows, chan
 focus, and can enter fullscreen: do not run them on an occupied desktop.
 
 The C++ suite covers folder browsing, sequential queues, input layout and validation, file drops, mail setup, history, and Explorer COM selection. The selection test registers a temporary test-only COM class in its own process and verifies delivery of 20 Unicode paths without changing the user's registry.
+
+The `regressions` check uses Pillow and generated files to exercise document text, book details, covers, provider setup and sent history without opening windows. Run `python tests/regressions.py` after building to see failures by case number.
 
 The SMTP fixture uses loopback servers and temporary certificates. It checks attachment integrity, authenticated and direct sending, TLS rejection, server rejection, and uncertain submission. No email leaves the computer. The cover fixture checks EPUB and DOCX metadata, PDF rendering, images, and malformed-document fallbacks. Queue tests use simulated mail and history.
 

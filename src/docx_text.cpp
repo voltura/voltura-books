@@ -1,4 +1,5 @@
 #include "reader_extract.h"
+#include "package_xml.h"
 #include <miniz.h>
 #include <objbase.h>
 #include <xmllite.h>
@@ -34,7 +35,8 @@ std::shared_ptr<ReaderTextFile> extractDocxText(const std::filesystem::path& sou
         if(descriptor<0){CloseHandle(input);return {};}
         archive.file=_fdopen(descriptor,"rb");if(!archive.file){_close(descriptor);return {};}
         if(!archive.file||!mz_zip_reader_init_cfile(&archive.zip,archive.file,0,0)||mz_zip_reader_get_num_files(&archive.zip)>10000)return {};
-        int index=mz_zip_reader_locate_file(&archive.zip,"word/document.xml",nullptr,MZ_ZIP_FLAG_CASE_SENSITIVE);
+        auto mainPart=packageXml::part(archive.zip,L"officeDocument","word/document.xml");
+        int index=mz_zip_reader_locate_file(&archive.zip,mainPart.c_str(),nullptr,MZ_ZIP_FLAG_CASE_SENSITIVE);
         mz_zip_archive_file_stat entry{};
         constexpr uint64_t limit=128ull*1024*1024;
         if(index<0||!mz_zip_reader_file_stat(&archive.zip,index,&entry)||entry.m_is_encrypted||entry.m_uncomp_size>limit)return {};
@@ -59,21 +61,80 @@ std::shared_ptr<ReaderTextFile> extractDocxText(const std::filesystem::path& sou
         uint64_t bytes=0;bool wrote=false,inText=false,sawDocument=false;
         auto emit=[&](const wchar_t* value,size_t length){bytes+=length*sizeof(wchar_t);if(bytes>limit)return false;output.write(reinterpret_cast<const char*>(value),length*sizeof(wchar_t));return static_cast<bool>(output);};
         if(!emit(L"\xfeff",1))return {};
+        // A cell ends in a paragraph. Defer that separator until we know
+        // whether another paragraph, the next cell or the end of row follows.
+        wchar_t pending=0;
+        auto drain=[&]{
+            if(pending&&!emit(&pending,1))return false;
+            pending=0;return true;
+        };
+        struct Frame{bool skip=false,body=false,run=false;};
+        std::vector<Frame> stack;
         XmlNodeType type;HRESULT hr;
         while((hr=reader->Read(&type))==S_OK){
             if(stopped())return {};
             if(type==XmlNodeType_Element||type==XmlNodeType_EndElement){
                 const wchar_t *name=nullptr,*ns=nullptr;reader->GetLocalName(&name,nullptr);reader->GetNamespaceUri(&ns,nullptr);
-                bool word=ns&&(wcscmp(ns,L"http://schemas.openxmlformats.org/wordprocessingml/2006/main")==0||wcscmp(ns,L"http://purl.oclc.org/ooxml/wordprocessingml/main")==0);
-                if(word&&wcscmp(name,L"document")==0)sawDocument=true;
-                inText=word&&wcscmp(name,L"t")==0&&type==XmlNodeType_Element&&!reader->IsEmptyElement();
-                if(word&&((type==XmlNodeType_EndElement&&(wcscmp(name,L"p")==0||wcscmp(name,L"tr")==0))||(type==XmlNodeType_Element&&wcscmp(name,L"br")==0))){if(!emit(L"\n",1))return {};}
-                if(word&&((type==XmlNodeType_Element&&wcscmp(name,L"tab")==0)||(type==XmlNodeType_EndElement&&wcscmp(name,L"tc")==0))){if(!emit(L"\t",1))return {};}
+                std::wstring_view local(name),uri(ns?ns:L"");
+                bool word=uri==L"http://schemas.openxmlformats.org/wordprocessingml/2006/main"||uri==L"http://purl.oclc.org/ooxml/wordprocessingml/main";
+                bool math=uri==L"http://schemas.openxmlformats.org/officeDocument/2006/math"||uri==L"http://purl.oclc.org/ooxml/officeDocument/math";
+                bool start=type==XmlNodeType_Element;
+                bool end=!start||reader->IsEmptyElement();
+                if(start){
+                    if(stack.empty()){
+                        if(!word||local!=L"document")return {};
+                        sawDocument=true;
+                    }
+                    Frame frame;
+                    if(!stack.empty()){
+                        frame.skip=stack.back().skip;
+                        frame.body=stack.back().body;
+                    }
+                    frame.body|=stack.size()==1&&word&&local==L"body";
+                    frame.run=word&&local==L"r";
+                    if(word&&(local==L"moveFrom"||local==L"del"||local==L"pPr"||local==L"rPrChange"))frame.skip=true;
+                    // Use the portable fallback branch once, never both renderings.
+                    if(local==L"Choice"&&uri==L"http://schemas.openxmlformats.org/markup-compatibility/2006")frame.skip=true;
+                    if(!frame.skip&&word&&local==L"vanish"&&stack.size()>=2&&stack[stack.size()-2].run){
+                        std::wstring value;
+                        if(reader->MoveToAttributeByName(L"val",ns)==S_OK){
+                            const wchar_t* raw=nullptr;reader->GetValue(&raw,nullptr);
+                            if(raw)value=raw;
+                            reader->MoveToElement();
+                        }
+                        if(value!=L"0"&&value!=L"false"&&value!=L"off")stack[stack.size()-2].skip=true;
+                    }
+                    stack.push_back(frame);
+                }
+                if(stack.empty())return {};
+                bool visible=stack.back().body&&!stack.back().skip;
+                inText=visible&&start&&!end&&(word||math)&&local==L"t";
+                if(visible&&word){
+                    if(end&&local==L"p"){
+                        if(!drain())return {};
+                        pending=L'\n';
+                    }else if(end&&local==L"tc")pending=L'\t';
+                    else if(end&&local==L"tr")pending=L'\n';
+                    else if(start){
+                        wchar_t ch=0;
+                        if(local==L"cr"||local==L"br")ch=L'\n';
+                        else if(local==L"tab"||local==L"ptab")ch=L'\t';
+                        else if(local==L"noBreakHyphen")ch=0x2011;
+                        else if(local==L"softHyphen")ch=0xad;
+                        if(ch){
+                            if(!drain()||!emit(&ch,1))return {};
+                            wrote=true;
+                        }
+                    }
+                }
+                if(end)stack.pop_back();
             }else if(inText&&(type==XmlNodeType_Text||type==XmlNodeType_Whitespace||type==XmlNodeType_CDATA)){
+                if(!drain())return {};
                 wchar_t buffer[4096];UINT count=0;HRESULT valueHr;
                 do{valueHr=reader->ReadValueChunk(buffer,4096,&count);if(FAILED(valueHr)||stopped()||!emit(buffer,count))return {};wrote|=count>0;}while(count);
             }
         }
+        if(!drain())return {};
         output.flush();if(hr!=S_FALSE||!sawDocument||!wrote||!output||stopped())return {};
         output.close();return result;
     }catch(...){return {};}

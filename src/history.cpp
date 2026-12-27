@@ -63,7 +63,12 @@ bool sentBefore(const fs::path& history, const std::string& hash, const std::wst
     std::string line;
     while(std::getline(input,line)) {
         // Ignore a final partial record if a previous process stopped mid-write.
-        if(!input.eof() && line.starts_with(prefix) && line.ends_with("\taccepted")) return true;
+        if(input.eof()||!line.starts_with(prefix))continue;
+        if(line.back()=='\r')line.pop_back();
+        auto timestampEnd=line.find('\t',prefix.size());
+        if(timestampEnd==line.npos||timestampEnd==prefix.size())continue;
+        auto filenameEnd=line.find('\t',timestampEnd+1);
+        if(filenameEnd!=line.npos&&filenameEnd>timestampEnd+1&&line.substr(filenameEnd+1)=="accepted")return true;
     }
     if(input.bad()) throw std::runtime_error("Could not read sent-book history.");
     return false;

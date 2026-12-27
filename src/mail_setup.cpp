@@ -80,42 +80,70 @@ MailSetup parseMailSetup(const std::string& xml) {
     reader->SetProperty(XmlReaderProperty_DtdProcessing,DtdProcessing_Prohibit);
     reader->SetProperty(XmlReaderProperty_MaxElementDepth,32);
     if(FAILED(reader->SetInput(stream.Get()))) return result;
-    bool outgoing=false, password=false; std::wstring field;
+    bool outgoing=false,password=false,oauth=false,invalid=false;
+    UINT serverDepth=0,level=0;
+    std::wstring field,value;
     std::map<std::wstring,std::wstring> fields;
     XmlNodeType type; HRESULT hr;
     while((hr=reader->Read(&type))==S_OK) {
         const wchar_t* raw=nullptr;
+        if(type==XmlNodeType_EndElement)--level;
+        const auto depth=level;
+        if(type==XmlNodeType_Element&&!reader->IsEmptyElement())++level;
         if(type==XmlNodeType_Element) {
-            reader->GetLocalName(&raw,nullptr); field=raw;
-            if(field==L"outgoingServer") {
-                outgoing=false; password=false; fields.clear();
-                if(reader->MoveToAttributeByName(L"type",nullptr)==S_OK) {
-                    reader->GetValue(&raw,nullptr); outgoing=std::wstring(raw)==L"smtp"; reader->MoveToElement();
-                }
-            }
-        } else if(outgoing && (type==XmlNodeType_Text || type==XmlNodeType_CDATA)) {
-            reader->GetValue(&raw,nullptr); fields[field]+=raw;
-            if(field==L"authentication" && (std::wstring(raw)==L"password-cleartext" || std::wstring(raw)==L"password-encrypted")) password=true;
-        } else if(type==XmlNodeType_EndElement) {
             reader->GetLocalName(&raw,nullptr);
-            if(std::wstring(raw)==L"outgoingServer" && outgoing) {
-                if(result.host.empty() && password && fields[L"username"]==L"%EMAILADDRESS%" && domainName(fields[L"hostname"]) &&
-                    (fields[L"socketType"]==L"SSL" || fields[L"socketType"]==L"STARTTLS")) {
-                    auto portText=fields[L"port"];
-                    if(!portText.empty() && portText.size()<=5 && std::all_of(portText.begin(),portText.end(),[](wchar_t c){return c>=L'0' && c<=L'9';})) {
-                        int port=std::stoi(portText);
-                        if(port>0 && port<=65535) {
-                            result.host=fields[L"hostname"]; result.port=port; result.startTls=fields[L"socketType"]==L"STARTTLS";
-                            result.guidance=L"Email server found: "+result.host+L". Use the password for your sender email account.";
-                            if(result.host==L"smtp.gmail.com") result.guidance=L"Gmail server found. Use a Google app password, not your normal account password.";
-                        }
-                    }
-                } else if(!password && fields[L"authentication"].find(L"OAuth2")!=std::wstring::npos) {
-                    result.guidance=L"This provider requires browser sign-in, which this version does not support. Use another sender email address.";
+            std::wstring name(raw);
+            if(!outgoing&&name==L"outgoingServer"&&!reader->IsEmptyElement()){
+                if(reader->MoveToAttributeByName(L"type",nullptr)==S_OK){
+                    reader->GetValue(&raw,nullptr);
+                    outgoing=std::wstring_view(raw)==L"smtp";
+                    reader->MoveToElement();
                 }
-                outgoing=false;
+                serverDepth=depth;
+                password=oauth=invalid=false;
+                fields.clear();field.clear();
+            }else if(outgoing&&depth==serverDepth+1){
+                field=name;value.clear();
+                if(reader->IsEmptyElement())field.clear();
+            }else if(outgoing&&depth>serverDepth+1){
+                // Extensions may contain their own settings. Never merge them.
+                field.clear();
             }
-            field.clear();
+        }else if(outgoing&&!field.empty()&&(type==XmlNodeType_Text||type==XmlNodeType_CDATA||type==XmlNodeType_Whitespace)){
+            reader->GetValue(&raw,nullptr);value+=raw;
+        }else if(outgoing&&type==XmlNodeType_EndElement){
+            if(depth==serverDepth+1&&!field.empty()){
+                value.erase(0,value.find_first_not_of(L" \t\r\n"));
+                value.erase(value.find_last_not_of(L" \t\r\n")+1);
+                if(field==L"authentication"){
+                    password|=value==L"password-cleartext"||value==L"password-encrypted";
+                    oauth|=value==L"OAuth2";
+                }else if(field==L"hostname"||field==L"socketType"||field==L"port"||field==L"username"){
+                    if(!fields.emplace(field,value).second)invalid=true;
+                }
+                field.clear();
+            }
+            if(depth!=serverDepth)continue;
+            outgoing=false;
+            if(invalid||!result.host.empty())continue;
+            if(!password&&oauth){
+                result.guidance=L"This provider requires browser sign-in, which this version does not support. Use another sender email address.";
+                continue;
+            }
+            auto& host=fields[L"hostname"];
+            auto& port=fields[L"port"];
+            auto& security=fields[L"socketType"];
+            if(!password||fields[L"username"]!=L"%EMAILADDRESS%"||!domainName(host)||
+               (security!=L"SSL"&&security!=L"STARTTLS")||port.empty()||port.size()>5||
+               port.find_first_not_of(L"0123456789")!=port.npos)continue;
+            Settings check;
+            check.sender=L"sender@example.com";check.kindle=L"reader@example.com";
+            check.host=host;check.port=std::stoi(port);
+            if(!validate(check).empty())continue;
+            result.host=host;result.port=check.port;result.startTls=security==L"STARTTLS";
+            result.guidance=L"Email server found: "+host+L". Use the password for your sender email account.";
+            if(_wcsicmp(host.c_str(),L"smtp.gmail.com")==0||_wcsicmp(host.c_str(),L"smtp.googlemail.com")==0)
+                result.guidance=L"Gmail server found. Use a Google app password, not your normal account password.";
         }
     }
     if(hr!=S_FALSE) return {};
